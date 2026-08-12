@@ -1,0 +1,223 @@
+# TraceTape
+
+> **Record agent traces once. Replay them offline. Diff behavior across runs.**
+
+![TraceTape demo](demo/demo.gif)
+
+TraceTape is a tiny, local-first toolkit for taming nondeterministic LLM agents.
+Record the LLM/tool boundaries of a run **once**; replay it later with **zero
+upstream calls** (no API key, no network); and **diff** two runs to find the
+*first* behavioral divergence.
+
+```bash
+$ tt record demo -- python agent.py        # call live, capture the trace
+$ tt replay demo -- python agent.py        # strict offline replay (0 calls)
+$ tt diff before after                      # locate the first divergence
+```
+
+```
+Agent behavior diff
+────────────────────────────────────────────────────
+
+A (v1)  commit 94be711    PASS
+B (v2)  commit c71602a    FAIL
+
+Aligned spans: 2 / 2
+
+   1  tool  search                   =
+   2  tool  read_file                ≠
+
+FIRST OBSERVED DIVERGENCE
+────────────────────────────────────────────────────
+
+span #2
+tool.read_file
+
+A:
+  input.path = 'src/cache.py'
+B:
+  input.path = 'src/cache_utils.py'
+
+type:       INPUT_DIVERGENCE
+downstream: 0 spans affected
+outcome:    PASS -> FAIL
+```
+
+## Why?
+
+Agent behavior is nondeterministic, and debugging a run should not require
+reproducing the live world. TraceTape turns a flaky agent run into a
+deterministic, offline, replayable artifact — and tells you exactly where two
+runs started to disagree.
+
+## Install
+
+```bash
+pip install tracetape              # core is zero-dependency
+pip install "tracetape[openai]"    # + the OpenAI adapter (pulls `openai`)
+```
+
+Python 3.10+. The core library has **no runtime dependencies**; `openai` is an
+optional extra so the LLM adapter stays isolated.
+
+## Quick start
+
+### CLI
+
+```bash
+tt record demo -- python examples/simple_agent.py
+tt replay demo -- python examples/simple_agent.py
+tt inspect demo
+tt diff v1 v2 --format json
+tt list
+```
+
+`record`/`replay` set `TRACETAPE_MODE` / `TRACETAPE_RUN` and run your command as
+a subprocess. Your code just constructs `VCR(name)` — mode and name come from the
+environment — so the **same code** runs live or offline.
+
+### Library
+
+```python
+from tracetape import VCR
+
+vcr = VCR("research-demo")  # mode from env (default: record-if-absent)
+
+
+@vcr.tool  # instruments any sync/async function
+def search(query: str) -> str:
+    return real_search(query)
+
+
+with vcr.run():  # record (or replay) inside this block
+    result = my_agent(search)
+```
+
+### With the OpenAI SDK
+
+```python
+from openai import OpenAI
+from tracetape import VCR
+
+vcr = VCR("llm-demo")
+client = vcr.openai(OpenAI())  # intercepts at the httpx transport layer
+# client.responses.create(...) / client.chat.completions.create(...) are recorded/replayed
+```
+
+Replay makes **zero** upstream calls — the API key isn't even used (pass a dummy
+string when replaying keyless).
+
+## Architecture
+
+```
+                     ┌─────────────────┐
+                     │   Agent Code    │
+                     └────────┬────────┘
+                              │  explicit instrumentation
+              ┌───────────────┴───────────────┐
+        ┌─────▼──────┐                 ┌──────▼─────┐
+        │ @vcr.tool  │                 │ vcr.openai │  (httpx transport)
+        └─────┬──────┘                 └──────┬─────┘
+              └──────────────┬────────────────┘
+                             ▼
+                    ┌────────────────┐   redact  →  canonical  →  match_key
+                    │ Span Runtime   │
+                    └───────┬────────┘
+                            ▼
+                    ┌────────────────┐   .tracetape/runs/<name>/
+                    │ Trace Store    │     manifest.json + events.jsonl + blobs/
+                    └───────┬────────┘
+                     ┌──────┴───────┐
+                     ▼              ▼
+              ┌────────────┐  ┌────────────┐
+              │  Replay    │  │   Diff     │  LCS alignment → field diff
+              │ (strict)   │  │            │  → first divergence
+              └────────────┘  └────────────┘
+```
+
+* **One abstraction** — a `Span` (LLM or tool call), written as an append-only
+  `span.start` / `span.end` event log (crash-safe).
+* **One interception point for LLMs** — the httpx transport, so both
+  `responses.create` and `chat.completions.create` flow through one path.
+* **Strict replay** — a global-sequential matcher; any divergence raises with a
+  rendered expected-vs-actual diagnostic. No fuzzy matching.
+
+See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the replay contract, and
+[`docs/`](docs/) for the trace-format spec and the diff algorithm.
+
+## The replay contract
+
+For any program `P` whose nondeterministic boundaries are all TraceTape-instrumented:
+
+> **`Replay(Record(P, x)) == P(x)`** — same calls, same order, same args, same
+> returns (or same exception). [Verified by the benchmark at 100%.](benchmark/results.md)
+
+(Precisely: this holds for spans whose payloads contain no redacted-secret
+fields. Secrets are stripped at record time by design.)
+
+## Benchmark
+
+`python benchmark/bench.py` — 100 synthetic traces, pure CPU:
+
+| metric | value |
+|---|---|
+| replay fidelity | **100%** |
+| first-divergence accuracy | **100%** |
+| upstream calls (replay) | **0** |
+
+## What TraceTape is (and isn't)
+
+TraceTape captures **instrumented boundaries only** — LLM calls and tool calls.
+It is *not* whole-process deterministic replay (no syscall/socket/scheduler
+replay), so we say exactly that: *deterministic replay of instrumented agent
+boundaries*.
+
+The diff is **structural and exact**, not causal: it reports the *first observed
+behavioral divergence*, never a root-cause attribution. Alignment uses classic
+LCS (no embeddings, no LLM judge) — deterministic and CPU-only.
+
+### Honest novelty
+
+Record/replay for agents is a crowded space (vcrpy, agent-vcr variants,
+LangGraph time-travel, agrepl). TraceTape's specific contribution is the
+**clean composition** of three old ideas into one tiny, dependency-free tool:
+
+1. **Pairwise structural alignment** of two independent agent trajectories (LCS
+   over `(kind, name)` tokens) — existing tools align per-call, diff a schema
+   contract, or fork a *single* run.
+2. **Recursive field-level diff** on aligned pairs, with a small divergence
+   taxonomy.
+3. **First-divergence localization** with a readable terminal report.
+
+The algorithms (LCS, JSON diff) are decades old; single-trace analyzers
+(TraceSIR, FALAT, CHIEF) and replay-fidelity diffs (agrepl) already exist.
+TraceTape is an **engineering/composition** contribution, not a new algorithm —
+and it stays out of your way: zero-dependency core, no monkeypatching, no
+backend.
+
+## Project layout
+
+```
+src/tracetape/     core: schema, storage, canonical, redact, replay, session
+  adapters/        tool decorator + OpenAI httpx transport (sync + async)
+  diff/            LCS align, field diff, classify, report
+  cli/             `tt` (record / replay / inspect / diff / list)
+tests/             70+ tests incl. the replay-contract property test
+examples/          simple_agent (tools), release_agent (LLM, offline via a stub)
+benchmark/         bench.py + results.md
+docs/              trace-format spec + diff algorithm
+```
+
+## Status & non-goals (v0.1)
+
+Done: tool + OpenAI adapters (sync/async), JSONL trace store + content-addressed
+blobs, secret redaction, strict replay + diagnostics, structural diff, CLI,
+benchmark, CI.
+
+**Not** in v0.1 (scope kept deliberately tight): streaming responses, web UI,
+database backend, Anthropic/MCP/LangGraph adapters, OpenTelemetry export,
+parallel span trees, pytest plugin, causal/semantic analysis.
+
+## License
+
+MIT.

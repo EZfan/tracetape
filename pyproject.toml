@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tracetape"
+version = "0.1.0"
+description = "Record agent traces once. Replay offline. Diff behavior."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "TraceTape Contributors" }]
+keywords = ["llm", "agents", "record", "replay", "cassette", "testing", "diff", "trace"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Topic :: Software Development :: Testing",
+    "Topic :: Software Development :: Debuggers",
+]
+# Core library has ZERO runtime dependencies on purpose.
+# `openai` is an optional extra so the LLM adapter can stay isolated.
+dependencies = []
+
+[project.optional-dependencies]
+openai = ["openai>=1.40"]
+dev = ["pytest>=7", "pytest-asyncio>=0.23", "ruff>=0.5", "openai>=1.40"]
+
+[project.scripts]
+tt = "tracetape.cli.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+tracetape = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "W"]
+ignore = ["E501"]
