@@ -256,6 +256,12 @@ treatment ×n fresh live rollouts from the same prefix state, with Δ_success,
 bootstrap 95% CI, trajectory distance (D_excess), and persistent experiment
 artifacts (`.tracetape/experiments/`).
 
+Done (v0.3): **behavioral invariants** — `PrecedenceInvariant` / `ForbiddenInvariant`
+/ `MaxCallsInvariant` / `PredicateInvariant` + `tt check RUN --invariants FILE`.
+Turn recorded traces into regression tests: define what your agent must always do
+(search before read, never `rm_rf`, max N LLM calls), then check any run — live,
+replayed, or forked.
+
 **Deferred:** streaming, web UI, database backend, Anthropic/MCP/LangGraph
 adapters, OpenTelemetry export, pytest plugin, causal/semantic analysis.
 

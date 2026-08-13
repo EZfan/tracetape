@@ -30,13 +30,15 @@ HELP = """\
 TraceTape — record agent traces once, replay offline, diff behavior.
 
 usage:
-  tt record  NAME -- CMD [args...]     record a live run
-  tt replay  NAME -- CMD [args...]     strict offline replay (0 upstream calls)
-  tt fork    SOURCE --at N [opts] -- CMD [args...]   v0.2: replay prefix, intervene, live suffix
-  tt inspect NAME                      show the span table for a run
-  tt diff    A B [--outcome]           structural (+outcome) diff of two runs
-  tt log     [--graph]                 list runs / show the run lineage tree
-  tt list                              list recorded runs
+  tt record     NAME -- CMD [args...]     record a live run
+  tt replay     NAME -- CMD [args...]     strict offline replay (0 upstream calls)
+  tt fork       SOURCE --at N [opts] -- CMD [args...]   replay prefix, intervene, live suffix
+  tt experiment SOURCE --at N [opts] --control N --treatment N -- CMD [args...]
+  tt inspect    NAME                      show the span table for a run
+  tt diff       A B [--outcome]           structural (+outcome) diff of two runs
+  tt check      RUN [--invariants FILE]   check behavioral invariants
+  tt log        [--graph]                 list runs / show the run lineage tree
+  tt list                                 list recorded runs
   tt --version
 
 examples:
