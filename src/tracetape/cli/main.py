@@ -16,13 +16,15 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 from .. import __version__
 from ..schema import Kind
-from ..storage import JsonlStore, _safe_name
+from ..storage import BlobStore, JsonlStore, _safe_name
 
 HELP = """\
 TraceTape — record agent traces once, replay offline, diff behavior.
@@ -61,6 +63,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_replay(rest)
     if cmd == "fork":
         return _cmd_fork(rest)
+    if cmd == "experiment":
+        return _cmd_experiment(rest)
     if cmd == "inspect":
         return _cmd_inspect(rest)
     if cmd == "log":
@@ -74,16 +78,25 @@ def main(argv: list[str] | None = None) -> int:
     return 2
 
 
-def _split_name_cmd(rest: list[str]) -> tuple[str, list[str]]:
+def _split_name_cmd(rest: list[str]) -> tuple[str, str | None, list[str]]:
+    """Split 'NAME [--workspace P] -- CMD ...' into (name, workspace, cmd)."""
     if not rest:
         raise SystemExit("tt: missing run NAME")
     name = rest[0]
-    tail = rest[1:]
-    if tail and tail[0] == "--":
-        cmd = tail[1:]
-    else:
-        cmd = tail
-    return name, list(cmd)
+    workspace = None
+    cmd: list[str] = []
+    i = 1
+    while i < len(rest):
+        a = rest[i]
+        if a == "--":
+            cmd = rest[i + 1 :]
+            break
+        if a == "--workspace":
+            workspace = rest[i + 1]
+            i += 2
+            continue
+        i += 1  # ignore unknown pre-command tokens
+    return name, workspace, list(cmd)
 
 
 def _load_summary(path: str) -> dict | None:
@@ -94,14 +107,14 @@ def _load_summary(path: str) -> dict | None:
         return None
 
 
-def _run_with_env(env: dict, cmd: list[str]) -> tuple[int, dict | None]:
+def _run_with_env(env: dict, cmd: list[str], *, cwd: str | None = None) -> tuple[int, dict | None]:
     if not cmd:
         raise SystemExit("tt: no command given (use -- CMD ...)")
     fd, summary_path = tempfile.mkstemp(suffix=".json", prefix="tracetape_")
     os.close(fd)
     env["TRACETAPE_SUMMARY_FILE"] = summary_path
     try:
-        proc = subprocess.run(cmd, env=env)
+        proc = subprocess.run(cmd, env=env, cwd=cwd)
         return proc.returncode, _load_summary(summary_path)
     finally:
         try:
@@ -110,19 +123,23 @@ def _run_with_env(env: dict, cmd: list[str]) -> tuple[int, dict | None]:
             pass
 
 
-def _run_with_mode(mode: str, name: str, cmd: list[str]) -> tuple[int, dict | None]:
+def _run_with_mode(
+    mode: str, name: str, cmd: list[str], *, workspace: str | None = None
+) -> tuple[int, dict | None]:
     if not cmd:
         raise SystemExit(f"tt {mode}: no command given (use: tt {mode} {name} -- CMD ...)")
     env = os.environ.copy()
     env["TRACETAPE_MODE"] = mode
     env["TRACETAPE_RUN"] = name
+    if workspace:
+        env["TRACETAPE_WORKSPACE"] = workspace
     return _run_with_env(env, cmd)
 
 
 def _cmd_record(rest: list[str]) -> int:
-    name, cmd = _split_name_cmd(rest)
+    name, workspace, cmd = _split_name_cmd(rest)
     print(f"TraceTape record \u2192 {name}")
-    rc, s = _run_with_mode("record", name, cmd)
+    rc, s = _run_with_mode("record", name, cmd, workspace=workspace)
     s = s or {}
     mark = "\u2713" if s.get("ok") else "\u2717"
     print(
@@ -132,7 +149,7 @@ def _cmd_record(rest: list[str]) -> int:
 
 
 def _cmd_replay(rest: list[str]) -> int:
-    name, cmd = _split_name_cmd(rest)
+    name, _workspace, cmd = _split_name_cmd(rest)
     print(f"TraceTape replay \u2192 {name}")
     rc, s = _run_with_mode("replay", name, cmd)
     s = s or {}
@@ -209,6 +226,10 @@ def _next_fork_name(store: JsonlStore, source: str) -> str:
     return f"{source}_fork{k}"
 
 
+def _run_blobs(store: JsonlStore, name: str) -> BlobStore:
+    return BlobStore(store.run_dir(name) / "blobs")
+
+
 def _cmd_fork(rest: list[str]) -> int:
     source = None
     at = None
@@ -256,14 +277,42 @@ def _cmd_fork(rest: list[str]) -> int:
     env["TRACETAPE_RUN"] = fork_name
     env["TRACETAPE_FORK_SOURCE"] = source
     env["TRACETAPE_FORK_AT"] = str(at)
+    # forward the per-replica seed (set by the experiment runner) so stochastic
+    # agents see the same seed in CLI forks as in the experiment orchestrator
+    env.setdefault("TRACETAPE_REPLICA", os.environ.get("TRACETAPE_REPLICA", "0"))
+    # Isolated, stateful fork: if the source was recorded with a workspace,
+    # restore the boundary state into a temp workspace and run the agent there
+    # (cwd=temp) so the fork never touches the user's real checkout. The fork's
+    # own cassette still goes to the real store via an absolute TRACETAPE_STORE_ROOT.
+    cwd = None
+    try:
+        source_run = store.load(source)
+    except FileNotFoundError as e:
+        sys.stderr.write(f"tt fork: {e}\n")
+        return 1
+    from ..fork import boundary_state
+
+    boundary = boundary_state(source_run, at)
+    if boundary is not None:
+        from ..state import WorkspaceBackend
+
+        blobs = _run_blobs(store, source)
+        workdir = tempfile.mkdtemp(prefix="tracetape_ws_")
+        WorkspaceBackend(workdir, blobs).restore(boundary, Path(workdir))
+        env["TRACETAPE_STORE_ROOT"] = str(Path(".tracetape").resolve())
+        # forward the experiment runner's replica seed so stochastic agents vary
+        env["TRACETAPE_REPLICA"] = env.get("TRACETAPE_REPLICA", "0")
+        cwd = workdir
+
     if model:
         env["TRACETAPE_FORK_MODEL"] = model
     if replace:
         env["TRACETAPE_FORK_REPLACE_OUTPUT"] = replace
 
     interv = "model swap -> " + model if model else ("observation replace" if replace else "none")
-    print(f"TraceTape fork {source} --at {at}  [{interv}]")
-    rc, summary = _run_with_env(env, cmd)
+    isolated = "  (isolated workspace)" if cwd else ""
+    print(f"TraceTape fork {source} --at {at}  [{interv}]{isolated}")
+    rc, summary = _run_with_env(env, cmd, cwd=cwd)
     summary = summary or {}
     mark = "\u2713" if summary.get("ok") and rc == 0 else "\u2717"
     print(f"{mark} fork created: {fork_name}")
@@ -273,6 +322,86 @@ def _cmd_fork(rest: list[str]) -> int:
     )
     print(f"  outcome: {summary.get('outcome', '?').upper()}")
     return rc
+
+
+def _cmd_experiment(rest: list[str]) -> int:
+    source = at = None
+    model = replace = name = verify = None
+    n_control = n_treatment = 5
+    if "--" in rest:
+        idx = rest.index("--")
+        opts, cmd = rest[:idx], rest[idx + 1 :]
+    else:
+        opts, cmd = rest, []
+    i = 0
+    while i < len(opts):
+        a = opts[i]
+        if a == "--at":
+            at = int(opts[i + 1])
+            i += 2
+        elif a == "--model":
+            model = opts[i + 1]
+            i += 2
+        elif a == "--replace-output":
+            replace = opts[i + 1]
+            i += 2
+        elif a == "--control":
+            n_control = int(opts[i + 1])
+            i += 2
+        elif a == "--treatment":
+            n_treatment = int(opts[i + 1])
+            i += 2
+        elif a == "--verify":
+            verify = opts[i + 1]
+            i += 2
+        elif a == "--name":
+            name = opts[i + 1]
+            i += 2
+        elif source is None:
+            source = a
+            i += 1
+        else:
+            i += 1
+    if not source:
+        raise SystemExit("tt experiment: missing SOURCE run")
+    if at is None:
+        raise SystemExit("tt experiment: --at N is required")
+    if not cmd:
+        raise SystemExit("tt experiment: missing agent command (use -- CMD ...)")
+    if model and replace:
+        raise SystemExit("tt experiment: --model and --replace-output are mutually exclusive")
+
+    from ..experiment import render_text, run_experiment
+    from ..verifier import CommandVerifier
+
+    intervention_env: dict = {}
+    intervention_desc: dict | None = None
+    if model:
+        intervention_env["TRACETAPE_FORK_MODEL"] = model
+        intervention_desc = {"type": "model_swap", "detail": {"model": model}}
+    elif replace:
+        intervention_env["TRACETAPE_FORK_REPLACE_OUTPUT"] = replace
+        intervention_desc = {"type": "observation_replace", "detail": {"file": replace}}
+
+    verifier = CommandVerifier(command=shlex.split(verify)) if verify else None
+    store_root = str(Path(".tracetape").resolve())
+
+    store = JsonlStore(".tracetape")
+    result = run_experiment(
+        store,
+        source,
+        at,
+        cmd,
+        n_control=n_control,
+        n_treatment=n_treatment,
+        intervention_env=intervention_env,
+        intervention_desc=intervention_desc,
+        verifier=verifier,
+        name=name,
+        store_root=store_root,
+    )
+    print(render_text(result), end="")
+    return 0 if (result.control and result.treatment) else 1
 
 
 def _cmd_log(rest: list[str]) -> int:

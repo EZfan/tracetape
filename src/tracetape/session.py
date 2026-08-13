@@ -104,6 +104,7 @@ class Runtime:
         self._token = None
         self._adapters: set[str] = set()
         self.is_fork = False
+        self.workspace_backend = None  # set when recording with workspace state capture
 
     def next_seq(self) -> int:
         self.seq += 1
@@ -142,7 +143,7 @@ class Runtime:
             }
         )
 
-    def _emit_end(self, span_id, red_output, error, duration_ms) -> None:
+    def _emit_end(self, span_id, red_output, error, duration_ms, state=None) -> None:
         assert self.writer is not None
         self.writer.emit(
             {
@@ -154,6 +155,7 @@ class Runtime:
                 "output": red_output,
                 "duration_ms": round(duration_ms, 3),
                 "error": error,
+                "state": state,
             }
         )
 
@@ -187,7 +189,7 @@ class Runtime:
         self._emit_start(
             local_id, remapped_parent, span.kind, span.name, span.input, span.match_key
         )
-        self._emit_end(local_id, span.output, span.error, span.duration_ms or 0.0)
+        self._emit_end(local_id, span.output, span.error, span.duration_ms or 0.0, span.state_after)
         id_map[span.id] = local_id
         return local_id
 
@@ -198,10 +200,19 @@ class Runtime:
         output: Any = None,
         error: dict | None = None,
         duration_ms: float = 0.0,
+        state: str | None = None,
     ) -> None:
         red_out = self.vcr.redactor.redact(output) if output is not None else None
-        self._emit_end(span_id, red_out, error, duration_ms)
+        self._emit_end(span_id, red_out, error, duration_ms, state)
         self.stack.pop()
+
+    def _capture_state(self) -> str | None:
+        if self.workspace_backend is None:
+            return None
+        try:
+            return self.workspace_backend.capture()
+        except Exception:
+            return None
 
     # --- RECORD path (sync) ---
     def record_call(self, kind: Kind, name: str, input_obj: Any, live_fn: Callable[[], Any]) -> Any:
@@ -214,7 +225,12 @@ class Runtime:
                 span_id, error=_serialize_error(e), duration_ms=(time.perf_counter() - t0) * 1000
             )
             raise
-        self.end_span(span_id, output=output, duration_ms=(time.perf_counter() - t0) * 1000)
+        self.end_span(
+            span_id,
+            output=output,
+            duration_ms=(time.perf_counter() - t0) * 1000,
+            state=self._capture_state(),
+        )
         return output
 
     # --- RECORD path (async) ---
@@ -230,7 +246,12 @@ class Runtime:
                 span_id, error=_serialize_error(e), duration_ms=(time.perf_counter() - t0) * 1000
             )
             raise
-        self.end_span(span_id, output=output, duration_ms=(time.perf_counter() - t0) * 1000)
+        self.end_span(
+            span_id,
+            output=output,
+            duration_ms=(time.perf_counter() - t0) * 1000,
+            state=self._capture_state(),
+        )
         return output
 
     # --- REPLAY path ---
@@ -270,6 +291,11 @@ class _RunContext:
         rt = Runtime(vcr, effective)
         if effective == Mode.RECORD:
             rt.writer = vcr.store.create(vcr.name)
+            if vcr.workspace:
+                from .state import WorkspaceBackend
+
+                rt.workspace_backend = WorkspaceBackend(vcr.workspace, rt.writer.blobs)
+                rt.writer.manifest["state_initial"] = rt.workspace_backend.capture()
         else:
             run = vcr.store.load(vcr.name)
             rt.replay = ReplayEngine(run.spans)
@@ -394,18 +420,24 @@ class VCR:
         *,
         mode: str | Mode | None = None,
         store_root: str | Path = ".tracetape",
+        # v0.2.1: workspace root for stateful (checkpoint) recording. May be
         redact: Iterable[str] | None = None,
         reporter: Reporter | None = None,
         report: bool = True,
+        workspace: str | Path | None = None,
     ):
         env_mode = _env("TRACETAPE_MODE")
         env_run = _env("TRACETAPE_RUN")
         self.name = env_run or name
         chosen = mode if mode is not None else (env_mode or Mode.AUTO)
         self.mode = chosen if isinstance(chosen, Mode) else Mode(chosen)
+        store_root = _env("TRACETAPE_STORE_ROOT") or store_root
         self.store = JsonlStore(store_root)
         # redact=None -> default patterns; redact=[] -> disabled.
         self.redactor = Redactor(redact)
+        # v0.2.1: workspace root for stateful (checkpoint) recording. May be
+        # overridden by TRACETAPE_WORKSPACE (set by `tt record --workspace ...`).
+        self.workspace = _env("TRACETAPE_WORKSPACE") or workspace
         self.reporter = reporter if reporter is not None else Reporter(enabled=report)
         # v0.2 fork config (set by the `tt fork` CLI via env).
         self._fork_config = None

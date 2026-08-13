@@ -111,6 +111,27 @@ class BlobStore:
                     return value
         return value
 
+    # --- direct content-addressed put/get (used by the workspace state backend) ---
+    def put_bytes(self, data: bytes) -> str:
+        ref = "sha256:" + hashlib.sha256(data).hexdigest()
+        path = self.dir / ref
+        if not path.exists():
+            path.write_bytes(data)
+        return ref
+
+    def get_bytes(self, ref: str) -> bytes:
+        return (self.dir / ref).read_bytes()
+
+    def put_json(self, value: Any) -> str:
+        return self.put_bytes(
+            json.dumps(value, ensure_ascii=False, sort_keys=True, default=json_default).encode(
+                "utf-8"
+            )
+        )
+
+    def get_json(self, ref: str) -> Any:
+        return json.loads((self.dir / ref).read_bytes())
+
 
 @dataclass
 class Run:
@@ -301,6 +322,7 @@ def _reconstruct_spans(path: Path, blobs: BlobStore) -> list[Span]:
             span.duration_ms = ev.get("duration_ms")
             span.ended_at_ns = ev.get("timestamp_ns")
             span.seq_end = ev.get("seq")
+            span.state_after = ev.get("state")
             finished.append(span)
     # Anything still "started" here was never ended -> include as partial.
     finished.extend(started.values())

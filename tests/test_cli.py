@@ -7,6 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples" / "simple_agent.py"
 EXAMPLE_V2 = ROOT / "examples" / "simple_agent_v2.py"
+EXAMPLE_STATEFUL = ROOT / "examples" / "stateful_agent.py"
 
 
 def _tt(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
@@ -120,3 +121,48 @@ def test_fork_cli_observation_replace(tmp_path):
     g = _tt(["log", "--graph"], tmp_path)
     assert "demo" in g.stdout and "demo_fork1" in g.stdout
     assert "observation_replace" in g.stdout
+
+
+def test_stateful_fork_isolated(tmp_path):
+    """A fork of a workspace-recorded run restores boundary state into a temp
+    workspace and never touches the user's checkout."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "bug.txt").write_text("original bug")
+
+    # record the agent in its workspace (workspace = cwd)
+    r = _tt(
+        ["record", "src", "--workspace", ".", "--", sys.executable, str(EXAMPLE_STATEFUL)],
+        ws,
+    )
+    assert r.returncode == 1  # the source agent fails (NOT_FIXED) — that's the point
+    assert "NOT_FIXED" in r.stderr
+    recorded = (ws / "bug.txt").read_text()
+    assert "patched but not fixed" in recorded  # record's write_file mutated it
+
+    # fork at span 1 (read_file) replacing the observation with FIXED content
+    fix = ws / "fix.json"
+    fix.write_text('"a bug that is FIXED now"', encoding="utf-8")
+    r2 = _tt(
+        [
+            "fork",
+            "src",
+            "--at",
+            "1",
+            "--replace-output",
+            str(fix),
+            "--",
+            sys.executable,
+            str(EXAMPLE_STATEFUL),
+        ],
+        ws,
+    )
+    assert r2.returncode == 0, r2.stderr
+    assert "isolated workspace" in r2.stdout
+    assert "FIXED:" in r2.stdout  # fork saw FIXED -> wrote FIXED -> check passed
+
+    # ISOLATION: the user's bug.txt is untouched by the fork (it ran in a temp dir)
+    assert (ws / "bug.txt").read_text() == recorded
+
+    # the fork run is in the real store
+    assert "src_fork1" in _tt(["log"], ws).stdout

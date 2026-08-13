@@ -75,6 +75,7 @@ class Span:
     duration_ms: float | None = None
     seq_start: int = 0
     seq_end: int | None = None
+    state_after: str | None = None  # v0.2.1: workspace state ref after this span
 
     @property
     def is_complete(self) -> bool:

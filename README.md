@@ -247,13 +247,17 @@ structural diff, CLI, benchmark, CI.
 
 Done (v0.2): forkable replay (`HybridRuntime`), `tt fork`, observation-replace +
 model-swap interventions, run lineage DAG + `tt log --graph`, outcome diff axis,
-trajectory distance, 80+ tests. Spec at `docs/v0.2-fork-spec.md`.
+trajectory distance, 90+ tests. Spec at `docs/v0.2-fork-spec.md`.
 
-**Deferred:** workspace **side-effect replay** (v0.2.1 — the biggest scope risk;
-v0.2 targets side-effect-free prefixes), **controlled experiments** with a
-control/treatment noise floor (v0.2.1, the intellectual highlight), streaming,
-web UI, database backend, Anthropic/MCP/LangGraph adapters, OpenTelemetry export,
-pytest plugin, causal/semantic analysis.
+Done (v0.2.1): **workspace checkpoint** capture/restore (content-addressed,
+dedup'd) + **isolated stateful forks** (temp workspace, never touches user's
+repo); `VerificationContext(run, workspace)`; **`tt experiment`** — control ×n /
+treatment ×n fresh live rollouts from the same prefix state, with Δ_success,
+bootstrap 95% CI, trajectory distance (D_excess), and persistent experiment
+artifacts (`.tracetape/experiments/`).
+
+**Deferred:** streaming, web UI, database backend, Anthropic/MCP/LangGraph
+adapters, OpenTelemetry export, pytest plugin, causal/semantic analysis.
 
 ## License
 

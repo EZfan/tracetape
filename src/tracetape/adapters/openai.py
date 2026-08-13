@@ -140,7 +140,12 @@ class TapeTransport(httpx.BaseTransport):
             )
             raise
         stored = _capture_response(resp)
-        rt.end_span(sid, output=stored, duration_ms=(time.perf_counter() - t0) * 1000)
+        rt.end_span(
+            sid,
+            output=stored,
+            duration_ms=(time.perf_counter() - t0) * 1000,
+            state=rt._capture_state(),
+        )
         return resp
 
     def close(self) -> None:
@@ -185,7 +190,12 @@ class AsyncTapeTransport(httpx.AsyncBaseTransport):
             )
             raise
         stored = _capture_response(resp)
-        rt.end_span(sid, output=stored, duration_ms=(time.perf_counter() - t0) * 1000)
+        rt.end_span(
+            sid,
+            output=stored,
+            duration_ms=(time.perf_counter() - t0) * 1000,
+            state=rt._capture_state(),
+        )
         return resp
 
     async def aclose(self) -> None:

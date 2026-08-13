@@ -17,6 +17,19 @@ from .canonical import match_key
 from .replay import ReplayEngine, ReplayMismatch, reconstruct_error
 from .schema import Kind, Mode, Span
 from .session import Decision, Runtime
+from .storage import Run
+
+
+def boundary_state(run: Run, at: int) -> str | None:
+    """Workspace state ref at the fork boundary (after the last prefix span).
+
+    Returns None if the source run was not recorded with workspace capture.
+    """
+    ordered = [s for s in run.spans if s.kind in (Kind.LLM, Kind.TOOL)]
+    fork_index = at - 1
+    if 0 < fork_index <= len(ordered) and ordered[fork_index - 1].state_after:
+        return ordered[fork_index - 1].state_after
+    return run.manifest.get("state_initial")
 
 
 # ---------------------------------------------------------------- interventions
