@@ -6,6 +6,14 @@ Public surface:
 
 from ._version import __version__
 from .fork import HybridRuntime, InterventionResult, ModelSwap, ObservationReplace
+from .invariant import (
+    ForbiddenInvariant,
+    InvariantResult,
+    MaxCallsInvariant,
+    PrecedenceInvariant,
+    PredicateInvariant,
+    check_all,
+)
 from .replay import ReplayMismatch
 from .schema import SCHEMA_VERSION, Kind, Mode, Outcome, RunStatus, Span
 from .session import VCR
@@ -37,5 +45,11 @@ __all__ = [
     "PredicateVerifier",
     "VerificationContext",
     "VerificationResult",
+    "PrecedenceInvariant",
+    "ForbiddenInvariant",
+    "MaxCallsInvariant",
+    "PredicateInvariant",
+    "InvariantResult",
+    "check_all",
     "__version__",
 ]

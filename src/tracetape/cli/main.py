@@ -73,6 +73,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_list(rest)
     if cmd == "diff":
         return _cmd_diff(rest)
+    if cmd == "check":
+        return _cmd_check(rest)
     sys.stderr.write(f"tt: unknown command {cmd!r}\n\n")
     sys.stdout.write(HELP)
     return 2
@@ -450,11 +452,63 @@ def _cmd_log(rest: list[str]) -> int:
 
 
 def _cmd_diff(rest: list[str]) -> int:
-    # Diff engine lives in its own module; imported lazily so the core CLI works
-    # even if the (heavier) diff rendering path isn't needed.
     from .diff import run_diff_cli
 
     return run_diff_cli(rest)
+
+
+def _cmd_check(rest: list[str]) -> int:
+    """Check a run against behavioral invariants."""
+    import importlib.util
+
+    from ..invariant import check_all
+
+    run_name = None
+    inv_file = None
+    for a in rest:
+        if a == "--invariants":
+            idx = rest.index(a) + 1
+            inv_file = rest[idx] if idx < len(rest) else None
+        elif a not in ("--invariants",) and run_name is None:
+            run_name = a
+    if not run_name:
+        raise SystemExit("tt check: needs a run name (tt check RUN [--invariants FILE])")
+
+    store = JsonlStore(".tracetape")
+    try:
+        run = store.load(run_name)
+    except FileNotFoundError as e:
+        sys.stderr.write(f"tt check: {e}\n")
+        return 1
+
+    if inv_file:
+        spec = importlib.util.spec_from_file_location("invariants", inv_file)
+        if spec is None or spec.loader is None:
+            sys.stderr.write(f"tt check: cannot load {inv_file}\n")
+            return 1
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        invariants = getattr(mod, "INVARIANTS", [])
+    else:
+        invariants = []
+
+    if not invariants:
+        print(f"(no invariants defined for {run_name})")
+        return 0
+
+    results = check_all(run, invariants)
+    print(f"Checking {run_name} against {len(results)} invariant(s)")
+    print("\u2500" * 48)
+    all_ok = True
+    for r in results:
+        mark = "\u2713" if r.passed else "\u2717"
+        print(f"  {mark} {r.name}")
+        if not r.passed:
+            print(f"      {r.detail}")
+            all_ok = False
+    print()
+    print("ALL PASS" if all_ok else "INVARIANT VIOLATION(S)")
+    return 0 if all_ok else 1
 
 
 if __name__ == "__main__":

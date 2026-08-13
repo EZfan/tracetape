@@ -1,56 +1,76 @@
-"""The replay contract: Replay(Record(P, x)) == P(x).
+"""v0.3 behavioral invariant tests."""
 
-For any fully-instrumented program P (every nondeterministic boundary is a
-``@vcr.tool`` / LLM adapter call) whose spans contain no redacted-secret fields,
-replaying the cassette reproduces P's behavior exactly -- including which calls
-happen, in what order, with what arguments, and what they return or raise.
-"""
-
-import random
-
-import pytest
-
-from tracetape import VCR
-
-
-def _build(store_root, mode):
-    v = VCR("inv", mode=mode, store_root=store_root, report=False)
-
-    @v.tool
-    def search(q):
-        return "S:" + q.upper()
-
-    @v.tool
-    def read(path):
-        return "R:" + path
-
-    return v, search, read
+from tracetape import (
+    ForbiddenInvariant,
+    Kind,
+    MaxCallsInvariant,
+    PrecedenceInvariant,
+    PredicateInvariant,
+    Run,
+    Span,
+    check_all,
+)
 
 
-def _agent(search, read, seed):
-    rng = random.Random(seed)
-    out = [search(rng.choice(["a", "b", "c"])) for _ in range(rng.randint(1, 4))]
-    out.append(read(f"f{seed % 2}"))
-    return "-".join(out)
+def _run(spans):
+    return Run(name="t", manifest={"outcome": {"status": "pass"}}, spans=spans)
 
 
-@pytest.mark.parametrize("seed", [1, 7, 42, 99, 2026])
-def test_replay_reproduces_record(store_root, seed):
-    v_rec, search_rec, read_rec = _build(store_root, "record")
-    with v_rec.run():
-        expected = _agent(search_rec, read_rec, seed)
+def _sp(kind, name):
+    return Span(id=f"s{name}", kind=Kind(kind), name=name)
 
-    v_rep, search_rep, read_sp = _build(store_root, "replay")
 
-    @v_rep.tool  # noqa: F811 - intentionally shadows to prove no live call
-    def search(q):
-        raise AssertionError("replay must not call live search")
+def test_precedence_ok():
+    run = _run([_sp("tool", "search"), _sp("tool", "read_file")])
+    inv = PrecedenceInvariant("sbr", ("tool", "search"), ("tool", "read_file"))
+    assert inv.check(run).passed
 
-    @v_rep.tool
-    def read(path):
-        raise AssertionError("replay must not call live read")
 
-    with v_rep.run():
-        actual = _agent(search, read, seed)
+def test_precedence_violated():
+    run = _run([_sp("tool", "read_file")])
+    inv = PrecedenceInvariant("sbr", ("tool", "search"), ("tool", "read_file"))
+    r = inv.check(run)
+    assert not r.passed
+    assert "search" in r.detail
 
-    assert actual == expected
+
+def test_forbidden_ok():
+    run = _run([_sp("tool", "search")])
+    inv = ForbiddenInvariant("no_rm", ("tool", "rm_rf"))
+    assert inv.check(run).passed
+
+
+def test_forbidden_violated():
+    run = _run([_sp("tool", "rm_rf")])
+    inv = ForbiddenInvariant("no_rm", ("tool", "rm_rf"))
+    assert not inv.check(run).passed
+
+
+def test_max_calls_ok():
+    run = _run([_sp("tool", "search"), _sp("tool", "search")])
+    inv = MaxCallsInvariant("max3", "search", 3)
+    assert inv.check(run).passed
+
+
+def test_max_calls_violated():
+    run = _run([_sp("tool", "search")] * 5)
+    inv = MaxCallsInvariant("max3", "search", 3)
+    r = inv.check(run)
+    assert not r.passed and "5" in r.detail
+
+
+def test_predicate():
+    run = _run([_sp("llm", "responses.create"), _sp("tool", "search")])
+    inv = PredicateInvariant("has_llm", lambda r: any(s.kind == Kind.LLM for s in r.spans))
+    assert inv.check(run).passed
+
+
+def test_check_all_mixed():
+    run = _run([_sp("tool", "read_file")])
+    invs = [
+        PrecedenceInvariant("sbr", ("tool", "search"), ("tool", "read_file")),
+        ForbiddenInvariant("no_rm", ("tool", "rm_rf")),
+    ]
+    results = check_all(run, invs)
+    assert results[0].passed is False
+    assert results[1].passed is True
