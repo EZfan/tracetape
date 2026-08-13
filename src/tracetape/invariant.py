@@ -126,3 +126,55 @@ __all__ = [
     "PredicateInvariant",
     "check_all",
 ]
+
+
+# ------------------------------------------------------------------ scoped v0.4
+@dataclass
+class KeyPrecedenceInvariant:
+    """Key-correlated precedence: every *after*(key=v) must be preceded by
+    *before*(key=v). Example: read(path=x) must precede write(path=x) for the
+    SAME x — a global read("a") does NOT satisfy write("b")."""
+
+    name: str
+    before: tuple[str, str]
+    after: tuple[str, str]
+    key: str
+
+    def check(self, run: Run) -> InvariantResult:
+        seen_keys: set = set()
+        for i, s in enumerate(_ordered(run), 1):
+            token = s.token()
+            val = (s.input or {}).get(self.key) if isinstance(s.input, dict) else None
+            if token == self.before and val is not None:
+                seen_keys.add(val)
+            if token == self.after and val is not None and val not in seen_keys:
+                return InvariantResult(
+                    self.name,
+                    False,
+                    f"span #{i} {self.after[1]}({self.key}={val}) without preceding {self.before[1]}({self.key}={val})",
+                )
+        return InvariantResult(self.name, True)
+
+
+@dataclass
+class MaxConsecutiveInvariant:
+    """No more than *max_consecutive* consecutive calls to a span name."""
+
+    name: str
+    span_name: str
+    max_consecutive: int
+
+    def check(self, run: Run) -> InvariantResult:
+        streak = 0
+        for i, s in enumerate(_ordered(run), 1):
+            if s.name == self.span_name:
+                streak += 1
+                if streak > self.max_consecutive:
+                    return InvariantResult(
+                        self.name,
+                        False,
+                        f"{self.span_name} called {streak}x consecutively ending at span #{i} (max {self.max_consecutive})",
+                    )
+            else:
+                streak = 0
+        return InvariantResult(self.name, True)

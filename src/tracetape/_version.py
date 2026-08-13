@@ -5,4 +5,4 @@ and trace provenance (manifest ``tracetape.version``) all read from here, so the
 can never drift.
 """
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"

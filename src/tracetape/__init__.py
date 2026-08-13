@@ -9,10 +9,22 @@ from .fork import HybridRuntime, InterventionResult, ModelSwap, ObservationRepla
 from .invariant import (
     ForbiddenInvariant,
     InvariantResult,
+    KeyPrecedenceInvariant,
     MaxCallsInvariant,
+    MaxConsecutiveInvariant,
     PrecedenceInvariant,
     PredicateInvariant,
     check_all,
+)
+from .metric import (
+    BehavioralContract,
+    CallableMetric,
+    CountMetric,
+    InvariantMetric,
+    LatencyMetric,
+    MaxValue,
+    MinRate,
+    OutcomeMetric,
 )
 from .replay import ReplayMismatch
 from .schema import SCHEMA_VERSION, Kind, Mode, Outcome, RunStatus, Span
@@ -48,8 +60,18 @@ __all__ = [
     "PrecedenceInvariant",
     "ForbiddenInvariant",
     "MaxCallsInvariant",
+    "MaxConsecutiveInvariant",
+    "KeyPrecedenceInvariant",
     "PredicateInvariant",
     "InvariantResult",
     "check_all",
+    "BehavioralContract",
+    "CountMetric",
+    "InvariantMetric",
+    "LatencyMetric",
+    "MinRate",
+    "MaxValue",
+    "OutcomeMetric",
+    "CallableMetric",
     "__version__",
 ]
