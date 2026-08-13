@@ -146,6 +146,22 @@ class Run:
     def command(self) -> list[str]:
         return list(self.manifest.get("command", []))
 
+    @property
+    def lineage(self) -> dict:
+        return self.manifest.get("lineage") or {}
+
+    @property
+    def parent_name(self) -> str | None:
+        return self.lineage.get("parent_name")
+
+    @property
+    def intervention(self) -> dict:
+        return self.manifest.get("intervention") or {}
+
+    @property
+    def is_fork(self) -> bool:
+        return bool(self.lineage)
+
 
 class RunWriter:
     """Writes events.jsonl for a recording run and finalizes the manifest."""
@@ -202,7 +218,14 @@ class JsonlStore:
             return []
         return sorted(p.name for p in base.iterdir() if p.is_dir())
 
-    def create(self, name: str) -> RunWriter:
+    def create(
+        self,
+        name: str,
+        *,
+        lineage: dict | None = None,
+        intervention: dict | None = None,
+        execution: dict | None = None,
+    ) -> RunWriter:
         rd = self.run_dir(name)
         if rd.exists():
             shutil.rmtree(rd)
@@ -221,6 +244,12 @@ class JsonlStore:
             "adapters": [],
             "outcome": {"status": "unknown"},
         }
+        if lineage:
+            manifest["lineage"] = lineage
+        if intervention:
+            manifest["intervention"] = intervention
+        if execution:
+            manifest["execution"] = execution
         (rd / "manifest.json").write_text(
             json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8"
         )

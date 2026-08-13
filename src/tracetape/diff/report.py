@@ -44,6 +44,24 @@ class DiffReport:
     def is_clean(self) -> bool:
         return not self.divergences
 
+    @property
+    def structural_change(self) -> bool:
+        return not self.is_clean
+
+    @property
+    def outcome_regression(self) -> bool:
+        """True only when A passed and B failed (a real regression, not just a
+        different trajectory). different trajectory != regression."""
+        return self.run_a.outcome == "pass" and self.run_b.outcome == "fail"
+
+    def render_axes(self) -> str:
+        return (
+            f"Structural change: {'YES' if self.structural_change else 'no'}\n"
+            f"Outcome regression: {'YES' if self.outcome_regression else 'no'}"
+            f"  ({self.run_a.outcome.upper()} -> {self.run_b.outcome.upper()})\n"
+            "Effect change:     n/a (v0.2.1)\n"
+        )
+
     # --- terminal rendering ---
     def render_text(self) -> str:
         lines: list[str] = ["Agent behavior diff", _RULE, ""]
@@ -51,7 +69,7 @@ class DiffReport:
         lines.append(self._run_line(self.name_b, self.run_b, "B"))
         lines.append("")
         lines.append(f"Aligned spans: {self.aligned_matches} / {self.max_spans}")
-        lines.append("")
+        lines.append(self.render_axes())
         lines.extend(self._aligned_table())
         lines.append("")
 

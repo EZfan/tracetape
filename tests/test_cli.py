@@ -80,3 +80,43 @@ def test_diff_cli_identical_is_clean(tmp_path):
     r = _tt(["diff", "a", "b"], tmp_path)
     assert r.returncode == 0
     assert "No behavioral divergence detected" in r.stdout
+
+
+def test_diff_cli_outcome_axis(tmp_path):
+    _tt(["record", "a", "--", sys.executable, str(EXAMPLE)], tmp_path)
+    _tt(["record", "b", "--", sys.executable, str(EXAMPLE)], tmp_path)
+    r = _tt(["diff", "a", "b", "--outcome"], tmp_path)
+    assert "Structural change" in r.stdout
+    assert "Outcome regression" in r.stdout
+
+
+def test_fork_cli_observation_replace(tmp_path):
+    _tt(["record", "demo", "--", sys.executable, str(EXAMPLE)], tmp_path)
+    fix = tmp_path / "fix.json"
+    fix.write_text('"contents of src/cache_FIXED.py"', encoding="utf-8")
+
+    r = _tt(
+        [
+            "fork",
+            "demo",
+            "--at",
+            "2",
+            "--replace-output",
+            str(fix),
+            "--",
+            sys.executable,
+            str(EXAMPLE),
+        ],
+        tmp_path,
+    )
+    assert r.returncode == 0, r.stderr
+    assert "fork created" in r.stdout
+    assert "demo_fork1" in r.stdout
+    # the fork-point read_file output was replaced; the agent printed it
+    assert "contents of src/cache_FIXED.py" in r.stdout
+    # REPLAY prefix + FORK point streamed to stderr
+    assert "REPLAY" in r.stderr and "FORK" in r.stderr
+
+    g = _tt(["log", "--graph"], tmp_path)
+    assert "demo" in g.stdout and "demo_fork1" in g.stdout
+    assert "observation_replace" in g.stdout

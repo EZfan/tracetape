@@ -20,7 +20,7 @@ from typing import Any
 import httpx
 
 from .._ctx import current
-from ..schema import Kind, Mode
+from ..schema import Kind
 
 
 def _op_from_url(path: str) -> str:
@@ -81,6 +81,21 @@ def _build_response(stored: dict, request: httpx.Request) -> httpx.Response:
     )
 
 
+def _rebuild_request(request: httpx.Request, new_body: dict) -> httpx.Request:
+    """Return a new request with a replaced JSON body (used for model-swap forks)."""
+    headers = [
+        (k, v)
+        for k, v in request.headers.multi_items()
+        if k.lower() not in ("content-length", "host")
+    ]
+    return httpx.Request(
+        request.method,
+        request.url,
+        content=json.dumps(new_body).encode("utf-8"),
+        headers=headers,
+    )
+
+
 def _serialize_error(e: Exception) -> dict:
     t = type(e)
     return {"type": f"{t.__module__}.{t.__qualname__}", "message": str(e)}
@@ -103,22 +118,29 @@ class TapeTransport(httpx.BaseTransport):
             raise NotImplementedError(
                 "TraceTape does not yet support streaming responses (stream=True)."
             )
-        if rt.effective == Mode.REPLAY:
-            stored = rt.replay_call(Kind.LLM, op, input_body)
-            assert isinstance(stored, dict)
-            return _build_response(stored, request)
-        # RECORD
-        span_id = rt.begin_span(Kind.LLM, op, input_body)
+        d = rt.decision(Kind.LLM, op, input_body)
+        if d.mode == "replay":
+            return _build_response(d.output, request)
+        if d.mode == "record_given":  # fork-point intervention replacing the response
+            sid = rt.begin_span(Kind.LLM, op, input_body)
+            rt.end_span(sid, output=d.output)
+            return _build_response(d.output, request)
+        # live / live_modified (model swap rebuilds the request body)
+        live_request = (
+            _rebuild_request(request, d.request) if d.mode == "live_modified" else request
+        )
+        live_input = d.request if d.mode == "live_modified" else input_body
+        sid = rt.begin_span(Kind.LLM, op, live_input)
         t0 = time.perf_counter()
         try:
-            resp = self._inner.handle_request(request)
+            resp = self._inner.handle_request(live_request)
         except Exception as e:
             rt.end_span(
-                span_id, error=_serialize_error(e), duration_ms=(time.perf_counter() - t0) * 1000
+                sid, error=_serialize_error(e), duration_ms=(time.perf_counter() - t0) * 1000
             )
             raise
         stored = _capture_response(resp)
-        rt.end_span(span_id, output=stored, duration_ms=(time.perf_counter() - t0) * 1000)
+        rt.end_span(sid, output=stored, duration_ms=(time.perf_counter() - t0) * 1000)
         return resp
 
     def close(self) -> None:
@@ -142,21 +164,28 @@ class AsyncTapeTransport(httpx.AsyncBaseTransport):
             raise NotImplementedError(
                 "TraceTape does not yet support streaming responses (stream=True)."
             )
-        if rt.effective == Mode.REPLAY:
-            stored = rt.replay_call(Kind.LLM, op, input_body)
-            assert isinstance(stored, dict)
-            return _build_response(stored, request)
-        span_id = rt.begin_span(Kind.LLM, op, input_body)
+        d = rt.decision(Kind.LLM, op, input_body)
+        if d.mode == "replay":
+            return _build_response(d.output, request)
+        if d.mode == "record_given":
+            sid = rt.begin_span(Kind.LLM, op, input_body)
+            rt.end_span(sid, output=d.output)
+            return _build_response(d.output, request)
+        live_request = (
+            _rebuild_request(request, d.request) if d.mode == "live_modified" else request
+        )
+        live_input = d.request if d.mode == "live_modified" else input_body
+        sid = rt.begin_span(Kind.LLM, op, live_input)
         t0 = time.perf_counter()
         try:
-            resp = await self._inner.handle_async_request(request)
+            resp = await self._inner.handle_async_request(live_request)
         except Exception as e:
             rt.end_span(
-                span_id, error=_serialize_error(e), duration_ms=(time.perf_counter() - t0) * 1000
+                sid, error=_serialize_error(e), duration_ms=(time.perf_counter() - t0) * 1000
             )
             raise
         stored = _capture_response(resp)
-        rt.end_span(span_id, output=stored, duration_ms=(time.perf_counter() - t0) * 1000)
+        rt.end_span(sid, output=stored, duration_ms=(time.perf_counter() - t0) * 1000)
         return resp
 
     async def aclose(self) -> None:

@@ -198,25 +198,62 @@ backend.
 ## Project layout
 
 ```
-src/tracetape/     core: schema, storage, canonical, redact, replay, session
+src/tracetape/     core: schema, storage, canonical, redact, replay, session, fork
   adapters/        tool decorator + OpenAI httpx transport (sync + async)
-  diff/            LCS align, field diff, classify, report
-  cli/             `tt` (record / replay / inspect / diff / list)
-tests/             70+ tests incl. the replay-contract property test
+  diff/            LCS align, field diff, classify, report, trajectory distance
+  cli/             `tt` (record / replay / fork / inspect / diff / log / list)
+tests/             80+ tests incl. the replay-contract property test + fork suite
 examples/          simple_agent (tools), release_agent (LLM, offline via a stub)
 benchmark/         bench.py + results.md
-docs/              trace-format spec + diff algorithm
+docs/              trace-format spec, diff algorithm, v0.2 fork spec
 ```
 
-## Status & non-goals (v0.1)
+## v0.2 — Forkable Replay
 
-Done: tool + OpenAI adapters (sync/async), JSONL trace store + content-addressed
-blobs, secret redaction, strict replay + diagnostics, structural diff, CLI,
-benchmark, CI.
+> Replay the past, intervene at one boundary, then let the future unfold live.
 
-**Not** in v0.1 (scope kept deliberately tight): streaming responses, web UI,
-database backend, Anthropic/MCP/LangGraph adapters, OpenTelemetry export,
-parallel span trees, pytest plugin, causal/semantic analysis.
+```bash
+$ tt fork demo --at 2 --replace-output fix.json -- python examples/simple_agent.py
+↻ tool search                       REPLAY     # prefix replays strictly
+⇄ tool read_file                    FORK       # intervention at the fork point
+✓ fork created: demo_fork1
+  parent: demo   prefix replayed: 1   live suffix: 1
+  outcome: PASS
+```
+
+`tt fork SOURCE --at N` re-runs the agent program with a `HybridRuntime`: it
+strictly **replays** spans `1..N-1`, applies an **intervention** at span `N`,
+then continues **live**. The result is a new self-contained run whose lineage
+points at its parent — so a recorded failure becomes a controlled what-if without
+re-running the whole agent. (Motivated by *The Replay Gap*: naively swapping one
+step but keeping the rest of the trajectory is invalid — the suffix must
+re-execute, and here it does.)
+
+Interventions ship as a protocol with two built-ins:
+**`--replace-output`** (replace a tool's observation at the fork — needs no live
+LLM, fully offline) and **`--model`** (swap the fork-point LLM model, called
+live). `tt log --graph` renders the run lineage DAG; `tt diff --outcome` separates
+**structural change** from **outcome regression** (a different trajectory is not
+necessarily a regression).
+
+See [`docs/v0.2-fork-spec.md`](docs/v0.2-fork-spec.md) for the state machine,
+intervention/verifier protocols, lineage model, and exception boundaries.
+
+## Status & non-goals
+
+Done (v0.1): tool + OpenAI adapters (sync/async), JSONL trace store +
+content-addressed blobs, secret redaction, strict replay + diagnostics,
+structural diff, CLI, benchmark, CI.
+
+Done (v0.2): forkable replay (`HybridRuntime`), `tt fork`, observation-replace +
+model-swap interventions, run lineage DAG + `tt log --graph`, outcome diff axis,
+trajectory distance, 80+ tests. Spec at `docs/v0.2-fork-spec.md`.
+
+**Deferred:** workspace **side-effect replay** (v0.2.1 — the biggest scope risk;
+v0.2 targets side-effect-free prefixes), **controlled experiments** with a
+control/treatment noise floor (v0.2.1, the intellectual highlight), streaming,
+web UI, database backend, Anthropic/MCP/LangGraph adapters, OpenTelemetry export,
+pytest plugin, causal/semantic analysis.
 
 ## License
 

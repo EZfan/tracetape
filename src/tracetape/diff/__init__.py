@@ -1,6 +1,6 @@
 """Structural trace diff: alignment + divergence classification + reporting."""
 
-from .align import AlignStep, Op, align
+from .align import AlignStep, Op, align, distance
 from .classify import (
     CONTROL_FLOW,
     DECISION_DIVERGENCE,
@@ -15,6 +15,7 @@ from .report import DiffReport, compare
 
 __all__ = [
     "align",
+    "distance",
     "AlignStep",
     "Op",
     "classify",

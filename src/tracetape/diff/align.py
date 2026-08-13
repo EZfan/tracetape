@@ -71,3 +71,16 @@ def align(a: list[Span], b: list[Span]) -> list[AlignStep]:
             i -= 1
     steps.reverse()
     return steps
+
+
+def distance(a: list[Span], b: list[Span]) -> float:
+    """Normalized trajectory distance in ``[0, 1]`` from the LCS alignment.
+
+    0 = identical backbone, 1 = fully disjoint. Reused for the experiment's
+    control/treatment noise-floor metric (``D_excess = D_treatment - D_control``).
+    """
+    if not a and not b:
+        return 0.0
+    steps = align(a, b)
+    edits = sum(1 for s in steps if s.op in (Op.INSERT, Op.DELETE))
+    return edits / max(len(a), len(b))

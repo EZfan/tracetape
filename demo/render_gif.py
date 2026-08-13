@@ -59,20 +59,41 @@ def color_for(line: str):
         return GREEN
     if "REPLAY" in line:
         return CYAN
+    if "FORK" in line:
+        return CYAN
     if "ANSWER" in line:
         return MUTED
-    if line.startswith("\u2713") or line.endswith("PASS") or "matched" in line:
+    if (
+        line.startswith("\u2713")
+        or line.endswith("PASS")
+        or "matched" in line
+        or "fork created" in line
+    ):
         return GREEN
     if line.startswith("\u2717") or "FAIL" in line:
         return RED
     if "\u2260" in line:  # ≠
         return RED
-    if line.startswith(("TraceTape record", "Agent behavior diff", "FIRST OBSERVED", "\u2500")):
+    if line.startswith(
+        ("TraceTape record", "TraceTape fork", "Agent behavior diff", "FIRST OBSERVED", "\u2500")
+    ):
         return YELLOW
     if line.startswith(("A (", "B (")):
         return FG
     if line.startswith(
-        ("A:", "B:", "type:", "downstream", "outcome", "Aligned", "upstream", "  upstream")
+        (
+            "A:",
+            "B:",
+            "type:",
+            "downstream",
+            "outcome",
+            "Aligned",
+            "upstream",
+            "  upstream",
+            "  parent",
+            "  prefix",
+            "  live suffix",
+        )
     ):
         return MUTED
     if line.startswith("   #") or line.startswith("  #"):
@@ -141,6 +162,17 @@ SCENES: list[list[str]] = [
         "B:  input.path = src/cache_utils.py",
         "type:       INPUT_DIVERGENCE",
         "outcome:    PASS \u2192 FAIL",
+    ],
+    [
+        "$ tt fork demo --at 2 --replace-output fix.json -- python examples/simple_agent.py",
+        "\u21bb tool search                       REPLAY",
+        "\u21c4 tool read_file                    FORK",
+        "ANSWER: result for cache eviction policy || contents of src/cache_FIXED.py",
+        "TraceTape fork demo --at 2  [observation replace]",
+        "\u2713 fork created: demo_fork1",
+        "  parent: demo",
+        "  prefix replayed: 1   live suffix: 1",
+        "  outcome: PASS",
     ],
 ]
 

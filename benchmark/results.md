@@ -6,9 +6,9 @@ Synthetic 100-trace run (pure CPU, no network, no API key).
 |---------------------------|-------|
 | replay fidelity           | 100.0% |
 | first-divergence accuracy | 100.0% |
-| record wall time          | 3053.5 ms |
-| replay wall time          | 2450.9 ms |
-| replay speedup            | 1.2x |
+| record wall time          | 3888.8 ms |
+| replay wall time          | 2079.0 ms |
+| replay speedup            | 1.9x |
 | upstream calls (live)     | 520 |
 | upstream calls (replay)   | 0 |
 

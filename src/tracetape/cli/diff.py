@@ -17,6 +17,7 @@ divergence (control-flow / input / observation / decision / error).
 
 def run_diff_cli(args: list[str]) -> int:
     fmt = "text"
+    outcome_only = False
     names: list[str] = []
     i = 0
     while i < len(args):
@@ -24,6 +25,10 @@ def run_diff_cli(args: list[str]) -> int:
         if a in ("-h", "--help"):
             sys.stdout.write(HELP)
             return 0
+        if a == "--outcome":
+            outcome_only = True
+            i += 1
+            continue
         if a == "--format":
             if i + 1 >= len(args):
                 sys.stderr.write("tt diff: --format requires a value (json|text)\n")
@@ -52,7 +57,10 @@ def run_diff_cli(args: list[str]) -> int:
     if fmt == "json":
         print(report.to_json())
     elif fmt == "text":
-        print(report.render_text(), end="")
+        if outcome_only:
+            print(report.render_axes(), end="")
+        else:
+            print(report.render_text(), end="")
     else:
         sys.stderr.write(f"tt diff: unknown --format {fmt!r} (use json|text)\n")
         return 2

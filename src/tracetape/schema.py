@@ -32,11 +32,14 @@ class Mode(str, Enum):
       an error. Ideal for keyless CI.
     * ``AUTO``: record if no cassette exists for the run, otherwise replay.
       (Equivalent to vcrpy's ``once``.)
+    * ``FORK`` (v0.2): replay a source run's prefix, apply an intervention at a
+      fork point, then continue live into a new run. See ``HybridRuntime``.
     """
 
     RECORD = "record"
     REPLAY = "replay"
     AUTO = "auto"
+    FORK = "fork"
 
 
 class RunStatus(str, Enum):

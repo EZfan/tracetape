@@ -15,7 +15,7 @@ import inspect
 from collections.abc import Callable
 
 from .._ctx import current
-from ..schema import Kind, Mode
+from ..schema import Kind
 
 
 def _bind_input(fn: Callable, args: tuple, kwargs: dict) -> dict:
@@ -30,6 +30,29 @@ def _bind_input(fn: Callable, args: tuple, kwargs: dict) -> dict:
         return {"args": list(args), "kwargs": dict(kwargs)}
 
 
+def _run_sync(rt, kind, name, input_obj, live_fn):
+    d = rt.decision(kind, name, input_obj)
+    if d.mode == "replay":
+        return d.output
+    if d.mode == "record_given":  # fork-point observation replace
+        sid = rt.begin_span(kind, name, input_obj)
+        rt.end_span(sid, output=d.output)
+        return d.output
+    # live / live_modified (tools ignore a modified request)
+    return rt.record_call(kind, name, input_obj, live_fn)
+
+
+async def _run_async(rt, kind, name, input_obj, live_async_fn):
+    d = rt.decision(kind, name, input_obj)
+    if d.mode == "replay":
+        return d.output
+    if d.mode == "record_given":
+        sid = rt.begin_span(kind, name, input_obj)
+        rt.end_span(sid, output=d.output)
+        return d.output
+    return await rt.record_call_async(kind, name, input_obj, live_async_fn)
+
+
 def tool(vcr, fn):
     if inspect.iscoroutinefunction(fn):
 
@@ -40,10 +63,8 @@ def tool(vcr, fn):
                 return await fn(*args, **kwargs)
             rt._note_adapter("tool")
             input_obj = _bind_input(fn, args, kwargs)
-            if rt.effective == Mode.REPLAY:
-                return rt.replay_call(Kind.TOOL, fn.__name__, input_obj)
-            return await rt.record_call_async(
-                Kind.TOOL, fn.__name__, input_obj, lambda: fn(*args, **kwargs)
+            return await _run_async(
+                rt, Kind.TOOL, fn.__name__, input_obj, lambda: fn(*args, **kwargs)
             )
 
         return aw
@@ -55,8 +76,6 @@ def tool(vcr, fn):
             return fn(*args, **kwargs)
         rt._note_adapter("tool")
         input_obj = _bind_input(fn, args, kwargs)
-        if rt.effective == Mode.REPLAY:
-            return rt.replay_call(Kind.TOOL, fn.__name__, input_obj)
-        return rt.record_call(Kind.TOOL, fn.__name__, input_obj, lambda: fn(*args, **kwargs))
+        return _run_sync(rt, Kind.TOOL, fn.__name__, input_obj, lambda: fn(*args, **kwargs))
 
     return w

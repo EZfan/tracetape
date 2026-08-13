@@ -30,14 +30,17 @@ TraceTape — record agent traces once, replay offline, diff behavior.
 usage:
   tt record  NAME -- CMD [args...]     record a live run
   tt replay  NAME -- CMD [args...]     strict offline replay (0 upstream calls)
+  tt fork    SOURCE --at N [opts] -- CMD [args...]   v0.2: replay prefix, intervene, live suffix
   tt inspect NAME                      show the span table for a run
-  tt diff    A B                       structural behavioral diff of two runs
+  tt diff    A B [--outcome]           structural (+outcome) diff of two runs
+  tt log     [--graph]                 list runs / show the run lineage tree
   tt list                              list recorded runs
   tt --version
 
 examples:
   tt record demo -- python agent.py
   tt replay demo -- python agent.py
+  tt fork demo --at 4 --replace-output fix.json -- python agent.py
   tt diff v1 v2
 """
 
@@ -56,8 +59,12 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_record(rest)
     if cmd == "replay":
         return _cmd_replay(rest)
+    if cmd == "fork":
+        return _cmd_fork(rest)
     if cmd == "inspect":
         return _cmd_inspect(rest)
+    if cmd == "log":
+        return _cmd_log(rest)
     if cmd == "list":
         return _cmd_list(rest)
     if cmd == "diff":
@@ -87,12 +94,9 @@ def _load_summary(path: str) -> dict | None:
         return None
 
 
-def _run_with_mode(mode: str, name: str, cmd: list[str]) -> tuple[int, dict | None]:
+def _run_with_env(env: dict, cmd: list[str]) -> tuple[int, dict | None]:
     if not cmd:
-        raise SystemExit(f"tt {mode}: no command given (use: tt {mode} {name} -- CMD ...)")
-    env = os.environ.copy()
-    env["TRACETAPE_MODE"] = mode
-    env["TRACETAPE_RUN"] = name
+        raise SystemExit("tt: no command given (use -- CMD ...)")
     fd, summary_path = tempfile.mkstemp(suffix=".json", prefix="tracetape_")
     os.close(fd)
     env["TRACETAPE_SUMMARY_FILE"] = summary_path
@@ -104,6 +108,15 @@ def _run_with_mode(mode: str, name: str, cmd: list[str]) -> tuple[int, dict | No
             os.unlink(summary_path)
         except OSError:
             pass
+
+
+def _run_with_mode(mode: str, name: str, cmd: list[str]) -> tuple[int, dict | None]:
+    if not cmd:
+        raise SystemExit(f"tt {mode}: no command given (use: tt {mode} {name} -- CMD ...)")
+    env = os.environ.copy()
+    env["TRACETAPE_MODE"] = mode
+    env["TRACETAPE_RUN"] = name
+    return _run_with_env(env, cmd)
 
 
 def _cmd_record(rest: list[str]) -> int:
@@ -185,6 +198,125 @@ def _cmd_list(rest: list[str]) -> int:
             print(f"  {n:<24} {r.outcome:<6} {len(r.spans)} spans  {durs}")
         except Exception as e:  # noqa: BLE001
             print(f"  {n:<24} (unreadable: {e})")
+    return 0
+
+
+def _next_fork_name(store: JsonlStore, source: str) -> str:
+    existing = set(store.list_runs())
+    k = 1
+    while f"{source}_fork{k}" in existing:
+        k += 1
+    return f"{source}_fork{k}"
+
+
+def _cmd_fork(rest: list[str]) -> int:
+    source = None
+    at = None
+    model = None
+    replace = None
+    name = None
+    if "--" in rest:
+        idx = rest.index("--")
+        opts, cmd = rest[:idx], rest[idx + 1 :]
+    else:
+        opts, cmd = rest, []
+    i = 0
+    while i < len(opts):
+        a = opts[i]
+        if a == "--at":
+            at = int(opts[i + 1])
+            i += 2
+        elif a == "--model":
+            model = opts[i + 1]
+            i += 2
+        elif a == "--replace-output":
+            replace = opts[i + 1]
+            i += 2
+        elif a == "--name":
+            name = opts[i + 1]
+            i += 2
+        elif source is None:
+            source = a
+            i += 1
+        else:
+            i += 1
+    if not source:
+        raise SystemExit("tt fork: missing SOURCE run")
+    if at is None:
+        raise SystemExit("tt fork: --at N is required")
+    if not cmd:
+        raise SystemExit("tt fork: no command (use: tt fork SOURCE --at N ... -- CMD ...)")
+    if model and replace:
+        raise SystemExit("tt fork: --model and --replace-output are mutually exclusive")
+
+    store = JsonlStore(".tracetape")
+    fork_name = name or _next_fork_name(store, source)
+    env = os.environ.copy()
+    env["TRACETAPE_MODE"] = "fork"
+    env["TRACETAPE_RUN"] = fork_name
+    env["TRACETAPE_FORK_SOURCE"] = source
+    env["TRACETAPE_FORK_AT"] = str(at)
+    if model:
+        env["TRACETAPE_FORK_MODEL"] = model
+    if replace:
+        env["TRACETAPE_FORK_REPLACE_OUTPUT"] = replace
+
+    interv = "model swap -> " + model if model else ("observation replace" if replace else "none")
+    print(f"TraceTape fork {source} --at {at}  [{interv}]")
+    rc, summary = _run_with_env(env, cmd)
+    summary = summary or {}
+    mark = "\u2713" if summary.get("ok") and rc == 0 else "\u2717"
+    print(f"{mark} fork created: {fork_name}")
+    print(f"  parent: {source}")
+    print(
+        f"  prefix replayed: {summary.get('matched', 0)}   live suffix: {summary.get('span_count', 0)}"
+    )
+    print(f"  outcome: {summary.get('outcome', '?').upper()}")
+    return rc
+
+
+def _cmd_log(rest: list[str]) -> int:
+    store = JsonlStore(".tracetape")
+    names = store.list_runs()
+    if not names:
+        print("(no runs in .tracetape/runs/)")
+        return 0
+    runs = {}
+    for n in names:
+        try:
+            runs[n] = store.load(n)
+        except Exception:  # noqa: BLE001
+            continue
+    children: dict[str, list[str]] = {}
+    roots = []
+    for n, r in runs.items():
+        p = r.parent_name
+        if p and p in runs:
+            children.setdefault(p, []).append(n)
+        else:
+            roots.append(n)
+
+    if "--graph" not in rest:
+        for n in sorted(runs):
+            r = runs[n]
+            tag = f"  (fork of {r.parent_name})" if r.is_fork else ""
+            print(f"  {n:<24} {r.outcome:<6}{tag}")
+        return 0
+
+    def render(node: str, prefix: str, last: bool, is_root: bool) -> None:
+        r = runs[node]
+        branch = "" if is_root else ("\u2514\u2500\u2500 " if last else "\u251c\u2500\u2500 ")
+        interv = ""
+        if r.is_fork and r.intervention:
+            interv = f"  [{r.intervention.get('type', '?')}]"
+        print(f"{prefix}{branch}\u25cf {node}  {r.outcome.upper()}{interv}")
+        child_prefix = prefix + ("    " if (last or is_root) else "\u2502   ")
+        ch = sorted(children.get(node, []))
+        for i, c in enumerate(ch):
+            render(c, child_prefix, i == len(ch) - 1, False)
+
+    for r0 in sorted(roots):
+        render(r0, "", True, True)
     return 0
 
 

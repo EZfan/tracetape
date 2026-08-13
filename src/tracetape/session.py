@@ -23,6 +23,7 @@ import os
 import sys
 import time
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +38,21 @@ from .storage import JsonlStore, RunWriter
 def _env(key: str) -> str | None:
     v = os.environ.get(key)
     return v if v else None
+
+
+@dataclass
+class Decision:
+    """Per-call routing decision returned by :meth:`Runtime.decision`.
+
+    * ``replay``       -- return ``output`` (already recorded; no live call)
+    * ``record_given`` -- record a span with ``output`` but skip the live call
+    * ``live``         -- call the real boundary and record it
+    * ``live_modified``-- call the real boundary with ``request`` and record it
+    """
+
+    mode: str
+    output: Any = None
+    request: Any = None
 
 
 def _resolve_effective(mode: Mode, store: JsonlStore, name: str) -> Mode:
@@ -68,6 +84,9 @@ class Reporter:
     def replayed(self, kind: Kind, name: str) -> None:
         self._emit("\u21bb", kind, name, "REPLAY")
 
+    def fork(self, kind: Kind, name: str) -> None:
+        self._emit("\u21c4", kind, name, "FORK")
+
 
 class Runtime:
     """Active state for one ``with vcr.run()`` block."""
@@ -83,6 +102,7 @@ class Runtime:
         self.started_ns = time.time_ns()
         self._token = None
         self._adapters: set[str] = set()
+        self.is_fork = False
 
     def next_seq(self) -> int:
         self.seq += 1
@@ -135,14 +155,17 @@ class Runtime:
 
     # --- low-level span lifecycle (shared by tools + LLM adapter) ---
     def begin_span(self, kind: Kind, name: str, input_obj: Any) -> str:
-        """Emit span.start, push onto the parent stack, log LIVE. Returns span id."""
+        """Emit span.start, push onto the parent stack. Returns span id.
+
+        Does not log -- ``decision()`` owns the per-call reporter line so the
+        tag (REPLAY/FORK/LIVE) is correct for every mode.
+        """
         red_input = self.vcr.redactor.redact(input_obj)
         mk = match_key(kind.value, name, red_input)
         span_id = self.new_span_id()
         self._emit_start(span_id, self.parent_id, kind, name, red_input, mk)
         self.stack.append(span_id)
         self.span_count += 1
-        self.vcr.reporter.live(kind, name)
         return span_id
 
     def end_span(
@@ -198,6 +221,18 @@ class Runtime:
             raise reconstruct_error(expected.error)
         return expected.output
 
+    # --- unified per-call routing (used by every adapter) ---
+    def decision(self, kind: Kind, name: str, input_obj: Any) -> Decision:
+        """Return what an adapter should do for this call. Fork overrides this.
+
+        Owns the per-call reporter line so each mode logs exactly once with the
+        right tag.
+        """
+        if self.effective == Mode.REPLAY:
+            return Decision("replay", output=self.replay_call(kind, name, input_obj))
+        self.vcr.reporter.live(kind, name)
+        return Decision("live")
+
 
 class _RunContext:
     def __init__(self, vcr: VCR):
@@ -206,6 +241,8 @@ class _RunContext:
 
     def __enter__(self) -> Runtime:
         vcr = self.vcr
+        if vcr.mode == Mode.FORK:
+            return self._enter_fork()
         effective = _resolve_effective(vcr.mode, vcr.store, vcr.name)
         rt = Runtime(vcr, effective)
         if effective == Mode.RECORD:
@@ -213,6 +250,37 @@ class _RunContext:
         else:
             run = vcr.store.load(vcr.name)
             rt.replay = ReplayEngine(run.spans)
+        rt._token = _ctx.current.set(rt)
+        self.runtime = rt
+        return rt
+
+    def _enter_fork(self) -> Runtime:
+        from .fork import HybridRuntime, build_intervention, copy_prefix
+
+        vcr = self.vcr
+        cfg = vcr._fork_config  # type: ignore[attr-defined]
+        source = vcr.store.load(cfg["source"])
+        ordered = [s for s in source.spans if s.kind in (Kind.LLM, Kind.TOOL)]
+        n = cfg["at"]
+        if not (1 <= n <= len(ordered)):
+            raise SystemExit(f"tt fork: --at {n} is out of range [1, {len(ordered)}]")
+        fork_index = n - 1
+        intervention, interv_desc = build_intervention(cfg)
+        rt = HybridRuntime(vcr, ordered, fork_index, intervention=intervention)
+        fork_span = ordered[fork_index]
+        lineage = {
+            "parent_run_id": source.manifest.get("run_id") or cfg["source"],
+            "parent_name": cfg["source"],
+            "fork_span_id": fork_span.id,
+            "fork_index": n,
+        }
+        rt.writer = vcr.store.create(
+            vcr.name,
+            lineage=lineage,
+            intervention=interv_desc,
+            execution={"prefix": "replayed", "suffix": "live"},
+        )
+        copy_prefix(rt, ordered[:fork_index])
         rt._token = _ctx.current.set(rt)
         self.runtime = rt
         return rt
@@ -247,7 +315,11 @@ def _write_summary(rt: Runtime, *, outcome: Outcome, ok: bool, missing: int) -> 
     try:
         import json
 
-        if rt.replay is not None:
+        if rt.is_fork:
+            matched = rt.prefix_count
+            total = rt.prefix_count + rt.span_count
+            upstream = rt.span_count
+        elif rt.replay is not None:
             matched, total, upstream = rt.replay.matched, rt.replay.total, 0
         else:
             matched = total = upstream = rt.span_count
@@ -290,12 +362,49 @@ class VCR:
         # redact=None -> default patterns; redact=[] -> disabled.
         self.redactor = Redactor(redact)
         self.reporter = reporter if reporter is not None else Reporter(enabled=report)
+        # v0.2 fork config (set by the `tt fork` CLI via env).
+        self._fork_config = None
+        if self.mode == Mode.FORK:
+            self._fork_config = {
+                "source": _env("TRACETAPE_FORK_SOURCE"),
+                "at": int(_env("TRACETAPE_FORK_AT") or "1"),
+                "model": _env("TRACETAPE_FORK_MODEL"),
+                "replace_output": _env("TRACETAPE_FORK_REPLACE_OUTPUT"),
+                "intervention": _env("TRACETAPE_FORK_INTERVENTION"),
+            }
 
     @property
     def effective_mode(self) -> Mode:
         return _resolve_effective(self.mode, self.store, self.name)
 
     def run(self) -> _RunContext:
+        return _RunContext(self)
+
+    def fork(
+        self,
+        source: str,
+        at: int,
+        *,
+        intervention: Any = None,
+        name: str | None = None,
+    ) -> _RunContext:
+        """Configure this VCR for a fork run and return a ``with``-context.
+
+        Replays ``source``'s prefix up to span ``at`` (1-based), applies
+        ``intervention`` at the fork point, then continues live into a new run
+        named ``name`` (default ``<source>_fork<n>``).
+        """
+        self.mode = Mode.FORK
+        if name:
+            self.name = name
+        self._fork_config = {
+            "source": source,
+            "at": at,
+            "model": None,
+            "replace_output": None,
+            "intervention": None,
+            "intervention_obj": intervention,
+        }
         return _RunContext(self)
 
     def tool(self, fn):
