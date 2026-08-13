@@ -9,6 +9,7 @@ from .replay import ReplayMismatch
 from .schema import SCHEMA_VERSION, Kind, Mode, Outcome, RunStatus, Span
 from .session import VCR
 from .storage import Run
+from .verifier import CommandVerifier, OutcomeVerifier, PredicateVerifier, VerificationResult
 
 __version__ = "0.2.0"
 
@@ -26,5 +27,9 @@ __all__ = [
     "InterventionResult",
     "ModelSwap",
     "ObservationReplace",
+    "CommandVerifier",
+    "OutcomeVerifier",
+    "PredicateVerifier",
+    "VerificationResult",
     "__version__",
 ]
