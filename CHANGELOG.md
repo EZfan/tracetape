@@ -1,0 +1,51 @@
+# Changelog
+
+## v0.3.1 (2026-08-13)
+- Public release.
+- CLI help updated (includes `experiment` and `check`).
+- README v0.3 section.
+
+## v0.3.0 (2026-08-13)
+- **Behavioral invariants**: `PrecedenceInvariant`, `ForbiddenInvariant`,
+  `MaxCallsInvariant`, `PredicateInvariant` + `check_all`.
+- `tt check RUN --invariants FILE` — turn recorded traces into regression tests.
+- 97 tests, CI green.
+
+## v0.2.1 (2026-08-13)
+- **Workspace checkpoint**: `WorkspaceBackend` capture/restore (content-addressed,
+  dedup'd via existing blob store).
+- **Isolated stateful forks**: `tt fork` restores boundary state into a temp
+  workspace (`cwd=temp`), never touches the user's repo.
+- **`VerificationContext(run, workspace)`**: `CommandVerifier` runs in the fork's
+  workspace.
+- **`tt experiment`**: control ×n / treatment ×n fresh live rollouts from the same
+  prefix state, with Δ_success, bootstrap 95% CI, trajectory distance (D_excess),
+  and persistent artifacts.
+- `TRACETAPE_REPLICA` seed propagation for stochastic agents.
+
+## v0.2.0 (2026-08-13)
+- **Correctness hardening**: fork prefix-completeness invariant, span-id/seq
+  decoupling (no collisions), copy-on-match prefix (child = executed trace),
+  single-source versioning (`_version.py` + pyproject dynamic).
+- CI distribution gate (`python -m build` → fresh venv install → smoke).
+
+## v0.2 (2026-08-13)
+- **Forkable replay** (`HybridRuntime`): replay prefix → intervene → live suffix.
+- Interventions: `ObservationReplace` (offline), `ModelSwap`.
+- Run lineage DAG + `tt log --graph`.
+- `tt diff --outcome` (structural vs outcome regression).
+- Trajectory `distance()` (normalized LCS edit distance).
+- Unified `rt.decision()` routing (tool + LLM adapters share the fork state machine).
+- 84 tests.
+
+## v0.1 (2026-08-12)
+- **Record / replay / diff** for LLM agents.
+- Zero-dependency core; `openai` optional extra (httpx transport adapter).
+- `@vcr.tool` (sync + async), `vcr.openai(client)`.
+- JSONL trace store + content-addressed blobs (>32KB).
+- Secret redaction (applied before hashing/storing).
+- Strict replay engine with beautiful mismatch diagnostics.
+- LCS structural alignment + divergence taxonomy + first-divergence localization.
+- CLI: `tt record / replay / inspect / diff / list`.
+- 70 tests incl. `Replay(Record(P,x))==P(x)` property test.
+- Benchmark: 100% replay fidelity, 100% first-divergence accuracy.
