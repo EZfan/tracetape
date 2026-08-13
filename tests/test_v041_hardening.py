@@ -62,8 +62,10 @@ def test_baseline_outcome_frozen(store_root):
     assert report.outcome_delta <= 0.01  # candidate is 100% pass too -> delta ~0
 
 
-# 2. contract fingerprint mismatch
-def test_fingerprint_mismatch_detected(store_root):
+# 2. contract fingerprint mismatch raises ContractMismatchError (v0.4.2: exit 2)
+def test_fingerprint_mismatch_raises(store_root):
+    from tracetape.baseline import ContractMismatchError
+
     store = _store(store_root)
     _seed(store, 5)
     create_baseline(store, "b", ["r0", "r1"], [_sbr()])
@@ -73,9 +75,48 @@ def test_fingerprint_mismatch_detected(store_root):
         metric=CountMetric("search", metric_name="sbr"),  # different metric, same name
         policy=MinRate(threshold=0.5, max_drop=0.2),  # different policy
     )
-    report = regress(store, "b", ["r0", "r1"], [other])
-    cr = next(c for c in report.contracts if c.id == "sbr")
-    assert not cr.fingerprint_match
+    with pytest.raises(ContractMismatchError):
+        regress(store, "b", ["r0", "r1"], [other])
+
+
+# 2b. fingerprint changes when invariant semantics change (v0.4.2 deep fingerprint)
+def test_fingerprint_changes_when_invariant_changes():
+    from tracetape import InvariantMetric, PrecedenceInvariant
+
+    c1 = BehavioralContract(
+        id="x",
+        metric=InvariantMetric(PrecedenceInvariant("x", ("tool", "search"), ("tool", "read"))),
+        policy=MinRate(0.9, 0.1),
+    )
+    c2 = BehavioralContract(
+        id="x",
+        metric=InvariantMetric(
+            PrecedenceInvariant("x", ("tool", "auth"), ("tool", "delete"))
+        ),  # different before/after
+        policy=MinRate(0.9, 0.1),
+    )
+    assert c1.fingerprint != c2.fingerprint
+
+
+# 2c. fingerprint changes when key changes (KeyPrecedenceInvariant)
+def test_fingerprint_changes_when_key_changes():
+    from tracetape import InvariantMetric, KeyPrecedenceInvariant
+
+    c1 = BehavioralContract(
+        id="x",
+        metric=InvariantMetric(
+            KeyPrecedenceInvariant("x", ("tool", "read"), ("tool", "write"), key="path")
+        ),
+        policy=MinRate(0.9, 0.1),
+    )
+    c2 = BehavioralContract(
+        id="x",
+        metric=InvariantMetric(
+            KeyPrecedenceInvariant("x", ("tool", "read"), ("tool", "write"), key="url")
+        ),
+        policy=MinRate(0.9, 0.1),
+    )
+    assert c1.fingerprint != c2.fingerprint
 
 
 # 3. MinRate OR: threshold violation alone triggers regression
@@ -179,3 +220,49 @@ def test_fmt_count_not_percent():
     assert _fmt("count", 6.0) == "6"
     assert _fmt("rate", 0.95) == "95.0%"
     assert _fmt("scalar", 3.14) == "3.14"
+
+
+# v0.4.2 gate tests
+
+
+# render_text must not crash on any kind
+def test_render_does_not_crash():
+    from tracetape.baseline import render_text
+
+    r = RegressionReport(
+        "b",
+        5,
+        3,
+        [
+            ContractReport("sbr", "rate", 0.98, 0.91, -0.07, -0.11, -0.02, "regression"),
+            ContractReport("calls", "count", 7.0, 12.0, 5.0, 1.0, 9.0, "regression"),
+            ContractReport(
+                "latency", "duration", 2100.0, 3400.0, 1300.0, 200.0, 2400.0, "regression"
+            ),
+        ],
+    )
+    txt = render_text(r)
+    assert "REGRESSION" in txt
+    assert "%" in txt  # rate formatted correctly
+    assert "12" in txt  # count not shown as %
+
+
+# MaxValue must produce a bootstrap p95 CI (not [0,0])
+def test_maxvalue_has_bootstrap_ci():
+    from tracetape import MaxValue
+
+    p = MaxValue(tolerance=1.0)
+    r = p.evaluate([5, 6, 7, 8, 9, 10], [10, 12, 14, 16, 18, 20])
+    assert r.ci_low != 0.0 or r.ci_high != 0.0
+
+
+# end-to-end baseline + regress roundtrip
+def test_baseline_regress_roundtrip(store_root):
+    store = _store(store_root)
+    _seed(store, 5, "pass")
+    create_baseline(store, "stable", ["r0", "r1", "r2"], [_sbr()])
+    report = regress(store, "stable", ["r3", "r4"], [_sbr()])
+    assert report.n_baseline == 3
+    assert report.n_candidate == 2
+    assert len(report.contracts) == 1
+    assert report.contracts[0].status in ("stable", "uncertain")

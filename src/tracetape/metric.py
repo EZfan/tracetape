@@ -172,13 +172,14 @@ class MaxValue:
         c95 = _pct(c, 95)
         delta = c95 - b95
         limit = b95 + self.tolerance
+        ci_low, ci_high = _bootstrap_quantile_delta_ci(b, c, q=0.95)
         if c95 > limit and delta > 0:
             status = "regression"
         elif delta < -self.tolerance:
             status = "improvement"
         else:
             status = "stable"
-        return PolicyResult(status, b95, c95, delta, detail=f"p95 limit={limit:.1f}")
+        return PolicyResult(status, b95, c95, delta, ci_low, ci_high, f"p95 limit={limit:.1f}")
 
 
 # ----------------------------------------------------------- bootstrap CI
@@ -210,15 +211,11 @@ def _pct(xs: list[float], p: float) -> float:
 
 # ----------------------------------------------------------- contract
 def contract_fingerprint(contract_id: str, metric: BehaviorMetric, policy: RegressionPolicy) -> str:
-    """SHA256 of the contract spec so baseline↔candidate mismatches are detected."""
+    """SHA256 of the full contract spec (metric internals + policy params)."""
     spec = {
         "id": contract_id,
-        "metric_name": metric.name,
-        "metric_kind": getattr(metric, "kind", "scalar"),
-        "policy_type": type(policy).__name__,
-        "policy_attrs": {k: v for k, v in vars(policy).items() if not k.startswith("_")}
-        if hasattr(policy, "__dict__")
-        else {},
+        "metric": _metric_spec(metric),
+        "policy": _policy_spec(policy),
     }
     payload = json.dumps(spec, sort_keys=True, default=str)
     return "sha256:" + hashlib.sha256(payload.encode()).hexdigest()
@@ -254,3 +251,47 @@ __all__ = [
     "BehavioralContract",
     "contract_fingerprint",
 ]
+
+
+# ------------------------------------------------------------------ to_spec (v0.4.2)
+def _metric_spec(metric: BehaviorMetric) -> dict:
+    """Full semantic spec of a metric for fingerprinting."""
+    spec = {
+        "type": type(metric).__name__,
+        "name": metric.name,
+        "kind": getattr(metric, "kind", "scalar"),
+    }
+    inv = getattr(metric, "invariant", None)
+    if inv is not None and hasattr(inv, "to_spec"):
+        spec["invariant"] = inv.to_spec()
+    sn = getattr(metric, "span_name", None)
+    if sn is not None:
+        spec["span_name"] = sn
+    return spec
+
+
+def _policy_spec(policy: RegressionPolicy) -> dict:
+    spec = {"type": type(policy).__name__}
+    if hasattr(policy, "__dict__"):
+        for k, v in vars(policy).items():
+            if not k.startswith("_"):
+                spec[k] = v
+    return spec
+
+
+def _bootstrap_quantile_delta_ci(
+    b: list[float], c: list[float], *, q: float = 0.95, iterations: int = 2000
+) -> tuple[float, float]:
+    """Bootstrap CI for Δ_p95 = P95(C) - P95(B)."""
+    import random
+
+    if not b or not c:
+        return (0.0, 0.0)
+    rng = random.Random(2026)
+    deltas = []
+    for _ in range(iterations):
+        db = [rng.choice(b) for _ in b]
+        dc = [rng.choice(c) for _ in c]
+        deltas.append(_pct(dc, q * 100) - _pct(db, q * 100))
+    deltas.sort()
+    return (deltas[int(0.025 * len(deltas))], deltas[int(0.975 * len(deltas))])

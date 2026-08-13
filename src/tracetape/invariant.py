@@ -178,3 +178,45 @@ class MaxConsecutiveInvariant:
             else:
                 streak = 0
         return InvariantResult(self.name, True)
+
+
+# ------------------------------------------------------------------ to_spec (v0.4.2)
+class SpecSerializable:
+    """Mixin: provides to_spec() for semantic fingerprinting."""
+
+    def to_spec(self) -> dict:
+        d = {"type": type(self).__name__}
+        for k, v in vars(self).items():
+            if not k.startswith("_"):
+                d[k] = list(v) if isinstance(v, tuple) else v
+        return d
+
+
+def _patch_to_spec():
+    """Add to_spec to all invariant classes."""
+    import dataclasses
+
+    for cls in [
+        PrecedenceInvariant,
+        ForbiddenInvariant,
+        MaxCallsInvariant,
+        PredicateInvariant,
+        KeyPrecedenceInvariant,
+        MaxConsecutiveInvariant,
+    ]:
+        if not hasattr(cls, "to_spec"):
+
+            def make_to_spec(cls):
+                def to_spec(self):
+                    d = {"type": cls.__name__}
+                    for f in dataclasses.fields(self):
+                        v = getattr(self, f.name)
+                        d[f.name] = list(v) if isinstance(v, tuple) else v
+                    return d
+
+                return to_spec
+
+            cls.to_spec = make_to_spec(cls)
+
+
+_patch_to_spec()

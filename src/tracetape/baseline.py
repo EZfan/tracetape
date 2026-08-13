@@ -137,6 +137,10 @@ def regress(
         if b_entry is None:
             continue
         fp_match = b_entry.get("fingerprint") == c.fingerprint
+        if not fp_match:
+            raise ContractMismatchError(
+                f"contract {c.id!r} fingerprint mismatch: baseline spec differs from candidate"
+            )
         c_values = [c.metric.measure(r) for r in candidate_runs]
         pr = c.policy.evaluate(b_entry["values"], c_values)
         report.contracts.append(
@@ -181,6 +185,20 @@ def _fmt(kind: str, v: float) -> str:
     return f"{v:.2f}"
 
 
+def _fmt_delta(kind: str, v: float) -> str:
+    if kind == "rate":
+        return f"{v * 100:+.1f}%"
+    if kind == "duration":
+        return f"{v:+.0f}ms"
+    if kind == "count":
+        return f"{v:+.0f}"
+    return f"{v:+.2f}"
+
+
+class ContractMismatchError(ValueError):
+    """Raised when a candidate contract's fingerprint doesn't match the baseline's."""
+
+
 def render_text(r: RegressionReport) -> str:
     lines = ["TraceTape Behavioral Regression", _RULE, ""]
     lines.append(f"baseline     {r.n_baseline} runs")
@@ -198,7 +216,7 @@ def render_text(r: RegressionReport) -> str:
         fp = "" if c.fingerprint_match else "  MISMATCH"
         lines.append(
             f"{c.id:<28} {_fmt(c.kind, c.baseline_summary):>8} {_fmt(c.kind, c.candidate_summary):>8} "
-            f"{_fmt(c.kind, c.delta):>+8}  {ci:>16}  {c.status.upper()}{fp}"
+            f"{_fmt_delta(c.kind, c.delta):>8}  {ci:>16}  {c.status.upper()}{fp}"
         )
     lines.append("")
     lines.append("OUTCOME")
