@@ -73,3 +73,29 @@ class Redactor:
 
 #: A process-wide default redactor (sensitive keys stripped everywhere).
 DEFAULT_REDACTOR = Redactor()
+
+
+def contains_redaction(obj: Any) -> bool:
+    """True if ``obj`` (after redaction) contains ``"<redacted>"`` -- i.e. a secret
+    key in dicts/lists would be redacted away, meaning the payload is not safe to
+    re-feed to a live agent."""
+    if obj is None:
+        return False
+    if isinstance(obj, str):
+        return False  # output is a string (search result text), not a struct
+    redacted = DEFAULT_REDACTOR.redact(obj)
+    if isinstance(redacted, dict):
+        return any(_value_is_redacted(v) for v in redacted.values())
+    if isinstance(redacted, list):
+        return any(contains_redaction(x) for x in redacted)
+    return False
+
+
+def _value_is_redacted(v: Any) -> bool:
+    if v == "<redacted>":
+        return True
+    if isinstance(v, dict):
+        return contains_redaction(v)
+    if isinstance(v, list):
+        return any(_value_is_redacted(x) for x in v)
+    return False
