@@ -93,18 +93,14 @@ def build_intervention(cfg: dict) -> tuple[Intervention | None, dict | None]:
     return None, None
 
 
-# ---------------------------------------------------------------- prefix copy
-def copy_prefix(rt: Runtime, prefix_spans: list[Span]) -> None:
-    """Copy the replayed prefix spans into the fork run so it is self-contained."""
-    assert rt.writer is not None
-    for sp in prefix_spans:
-        rt._emit_start(sp.id, sp.parent_id, sp.kind, sp.name, sp.input, sp.match_key)
-        rt._emit_end(sp.id, sp.output, sp.error, sp.duration_ms or 0.0)
-
-
 # ---------------------------------------------------------------- hybrid runtime
 class HybridRuntime(Runtime):
-    """Replay prefix -> intervene -> live suffix."""
+    """Replay prefix -> intervene -> live suffix.
+
+    Prefix spans are copied into the child trace *on match* (not upfront), with
+    fresh local span ids and remapped parent ids, so the child trace equals the
+    actually-executed trace and span ids never collide.
+    """
 
     def __init__(
         self,
@@ -120,6 +116,7 @@ class HybridRuntime(Runtime):
         self.prefix = ReplayEngine(self.ordered[: self.F])
         self.forked = False
         self.is_fork = True
+        self._id_map: dict[str, str] = {}  # source span id -> child-local span id
 
     @property
     def prefix_count(self) -> int:
@@ -128,10 +125,12 @@ class HybridRuntime(Runtime):
     def decision(self, kind: Kind, name: str, input_obj: Any) -> Decision:
         if not self.forked:
             if not self.prefix.all_matched:
-                # PREFIX: strict replay (raises ReplayMismatch on divergence)
+                # PREFIX: strict replay (raises ReplayMismatch on divergence);
+                # copy the matched span into the child trace as we go.
                 red = self.vcr.redactor.redact(input_obj)
                 mk = match_key(kind.value, name, red)
                 expected = self.prefix.expect(kind, name, mk, red)
+                self.record_replayed_span(expected, self._id_map)
                 self.vcr.reporter.replayed(kind, name)
                 if expected.error:
                     raise reconstruct_error(expected.error)

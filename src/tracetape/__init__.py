@@ -4,14 +4,13 @@ Public surface:
     from tracetape import VCR, Span, Kind, Mode, ReplayMismatch
 """
 
+from ._version import __version__
 from .fork import HybridRuntime, InterventionResult, ModelSwap, ObservationReplace
 from .replay import ReplayMismatch
 from .schema import SCHEMA_VERSION, Kind, Mode, Outcome, RunStatus, Span
 from .session import VCR
 from .storage import Run
 from .verifier import CommandVerifier, OutcomeVerifier, PredicateVerifier, VerificationResult
-
-__version__ = "0.2.0"
 
 __all__ = [
     "VCR",

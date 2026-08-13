@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tracetape"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Record agent traces once. Replay offline. Diff behavior."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -42,6 +42,11 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 tracetape = ["py.typed"]
+
+# Single source of truth: version comes from src/tracetape/_version.py, so build
+# metadata, runtime __version__, and trace provenance can never drift.
+[tool.setuptools.dynamic]
+version = { attr = "tracetape._version.__version__" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

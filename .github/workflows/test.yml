@@ -31,3 +31,18 @@ jobs:
 
       - name: Benchmark (gates replay fidelity + divergence accuracy at 100%)
         run: python benchmark/bench.py --traces 100
+
+  package:
+    # Distribution gate: prove `pip install` of the built wheel works in a clean env.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip
+      - run: pip install build
+      - run: python -m build
+      - run: pip install --force-reinstall dist/*.whl
+      - run: tt --version
+      - run: python smoke_test.py

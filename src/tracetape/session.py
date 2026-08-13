@@ -31,7 +31,7 @@ from . import _ctx
 from .canonical import match_key
 from .redact import Redactor
 from .replay import ReplayEngine, ReplayMismatch, reconstruct_error
-from .schema import Kind, Mode, Outcome, RunStatus
+from .schema import Kind, Mode, Outcome, RunStatus, Span
 from .storage import JsonlStore, RunWriter
 
 
@@ -94,7 +94,8 @@ class Runtime:
     def __init__(self, vcr: VCR, effective: Mode):
         self.vcr = vcr
         self.effective = effective
-        self.seq = 0
+        self.seq = 0  # event sequence (monotonic, for log ordering)
+        self._span_counter = 0  # independent span-id space (decoupled from seq)
         self.span_count = 0
         self.stack: list[str] = []
         self.writer: RunWriter | None = None
@@ -109,7 +110,10 @@ class Runtime:
         return self.seq
 
     def new_span_id(self) -> str:
-        return f"s{self.next_seq()}"
+        # span_id is independent of event seq so copied (fork prefix) and live
+        # spans can never collide, and ids stay unique within a run.
+        self._span_counter += 1
+        return f"s{self._span_counter}"
 
     @property
     def parent_id(self) -> str | None:
@@ -167,6 +171,25 @@ class Runtime:
         self.stack.append(span_id)
         self.span_count += 1
         return span_id
+
+    def record_replayed_span(self, span: Span, id_map: dict[str, str]) -> str:
+        """Re-emit a previously-recorded span into this run (fork prefix, copy-on-match).
+
+        Assigns a fresh local span id, remaps ``parent_id`` via ``id_map`` so the
+        child trace's parent links stay valid, and records source->local in
+        ``id_map``. Only called after a prefix span has actually matched, so the
+        child trace equals the actually-executed trace.
+        """
+        assert self.writer is not None
+        local_id = self.new_span_id()
+        parent = span.parent_id
+        remapped_parent = id_map.get(parent) if parent else None
+        self._emit_start(
+            local_id, remapped_parent, span.kind, span.name, span.input, span.match_key
+        )
+        self._emit_end(local_id, span.output, span.error, span.duration_ms or 0.0)
+        id_map[span.id] = local_id
+        return local_id
 
     def end_span(
         self,
@@ -255,7 +278,7 @@ class _RunContext:
         return rt
 
     def _enter_fork(self) -> Runtime:
-        from .fork import HybridRuntime, build_intervention, copy_prefix
+        from .fork import HybridRuntime, build_intervention
 
         vcr = self.vcr
         cfg = vcr._fork_config  # type: ignore[attr-defined]
@@ -280,7 +303,8 @@ class _RunContext:
             intervention=interv_desc,
             execution={"prefix": "replayed", "suffix": "live"},
         )
-        copy_prefix(rt, ordered[:fork_index])
+        # NOTE: prefix spans are copied on-match inside HybridRuntime.decision,
+        # not upfront -- so the child trace equals the actually-executed trace.
         rt._token = _ctx.current.set(rt)
         self.runtime = rt
         return rt
@@ -296,9 +320,30 @@ class _RunContext:
         status = RunStatus.COMPLETED if block_ok else RunStatus.FAILED
         if rt.writer is not None:
             rt.writer.finalize(status=status.value, outcome=outcome.value, duration_ms=duration_ms)
-        # A clean block must also have consumed every recorded span during replay.
-        missing = rt.replay.remaining if (block_ok and rt.replay is not None) else 0
-        _write_summary(rt, outcome=outcome, ok=block_ok and missing == 0, missing=missing)
+
+        # Completeness invariants on a clean block:
+        #   replay: every recorded span must have been consumed
+        #   fork:   the full prefix must have replayed AND the fork point reached
+        missing = 0
+        fork_incomplete = False
+        if block_ok:
+            if rt.is_fork and (not rt.forked or rt.prefix.remaining):
+                fork_incomplete = True
+                missing = rt.prefix.remaining
+            elif rt.replay is not None:
+                missing = rt.replay.remaining
+        _write_summary(
+            rt,
+            outcome=outcome,
+            ok=block_ok and missing == 0 and not fork_incomplete,
+            missing=missing,
+        )
+        if fork_incomplete:
+            raise ReplayMismatch(
+                f"fork did not reach the fork point "
+                f"(replayed {rt.prefix.matched}/{rt.F} prefix spans)",
+                reason="fork_prefix_incomplete",
+            )
         if missing:
             raise ReplayMismatch(
                 f"replay finished but {missing} recorded span(s) were not called",
@@ -316,8 +361,8 @@ def _write_summary(rt: Runtime, *, outcome: Outcome, ok: bool, missing: int) -> 
         import json
 
         if rt.is_fork:
-            matched = rt.prefix_count
-            total = rt.prefix_count + rt.span_count
+            matched = rt.prefix.matched  # actually replayed (not the total F)
+            total = rt.F + rt.span_count
             upstream = rt.span_count
         elif rt.replay is not None:
             matched, total, upstream = rt.replay.matched, rt.replay.total, 0
