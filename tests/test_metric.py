@@ -65,6 +65,7 @@ def test_baseline_create_and_regress(store_root):
 
     contracts = [
         BehavioralContract(
+            id="sbr",
             metric=InvariantMetric(
                 PrecedenceInvariant("sbr", ("tool", "search"), ("tool", "read"))
             ),

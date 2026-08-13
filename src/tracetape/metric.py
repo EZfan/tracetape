@@ -1,40 +1,52 @@
-"""Behavior metrics and behavioral contracts (v0.4).
+"""Behavior metrics and behavioral contracts (v0.4.1 hardened).
 
-A :class:`BehaviorMetric` reduces a single run to a scalar (success rate, call
-count, latency, invariant compliance, ...). A :class:`BehavioralContract` pairs a
-metric with a :class:`RegressionPolicy` so you can compare a **distribution of
-runs** (baseline vs candidate) and distinguish stochastic noise from real
-regression — not by statistical significance worship, but by engineering
-thresholds + uncertainty estimates.
+A :class:`BehaviorMetric` reduces a single run to a scalar. Each metric declares
+its ``kind`` (rate/count/duration/scalar) so rendering and statistics are correct.
+A :class:`BehavioralContract` pairs a metric with a :class:`RegressionPolicy` and
+carries a ``fingerprint`` (SHA256 of its full spec) so baseline↔candidate semantic
+mismatches are detected, not silently compared.
+
+Key v0.4.1 fixes (per code review):
+- ``MinRate`` regression = threshold violated **OR** relative drop exceeded (not AND).
+- ``CallableMetric`` raises on error (no silent 0).
+- Per-contract bootstrap CI.
+- Contract fingerprint for integrity.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import statistics
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Literal, Protocol
 
 from .invariant import Invariant
 from .storage import Run
 
+MetricKind = Literal["rate", "count", "duration", "scalar"]
 
-# ------------------------------------------------------------------ metrics
+
 class BehaviorMetric(Protocol):
     name: str
+    kind: MetricKind
 
     def measure(self, run: Run) -> float: ...
 
 
+# ---------------------------------------------------------- metric built-ins
 @dataclass(frozen=True)
 class InvariantMetric:
-    """Fraction of runs where an invariant passes (boolean → 0/1)."""
-
     invariant: Invariant
 
     @property
     def name(self) -> str:
         return self.invariant.name
+
+    @property
+    def kind(self) -> MetricKind:
+        return "rate"
 
     def measure(self, run: Run) -> float:
         return 1.0 if self.invariant.check(run).passed else 0.0
@@ -42,8 +54,6 @@ class InvariantMetric:
 
 @dataclass(frozen=True)
 class CountMetric:
-    """How many times a span name appears in a run."""
-
     span_name: str
     metric_name: str = ""
 
@@ -51,15 +61,21 @@ class CountMetric:
     def name(self) -> str:
         return self.metric_name or f"{self.span_name}_count"
 
+    @property
+    def kind(self) -> MetricKind:
+        return "count"
+
     def measure(self, run: Run) -> float:
         return float(sum(1 for s in run.spans if s.name == self.span_name))
 
 
 @dataclass(frozen=True)
 class OutcomeMetric:
-    """1.0 if the run passed, 0.0 if it failed."""
-
     name: str = "outcome"
+
+    @property
+    def kind(self) -> MetricKind:
+        return "rate"
 
     def measure(self, run: Run) -> float:
         return 1.0 if run.outcome == "pass" else 0.0
@@ -67,9 +83,11 @@ class OutcomeMetric:
 
 @dataclass(frozen=True)
 class LatencyMetric:
-    """Total run duration in milliseconds."""
-
     name: str = "latency_ms"
+
+    @property
+    def kind(self) -> MetricKind:
+        return "duration"
 
     def measure(self, run: Run) -> float:
         return float(run.duration_ms or 0.0)
@@ -77,27 +95,30 @@ class LatencyMetric:
 
 @dataclass(frozen=True)
 class CallableMetric:
-    """Arbitrary scalar measure over a run."""
+    """Arbitrary scalar measure. **Raises on error** — no silent 0."""
 
     metric_name: str
     fn: Callable[[Run], float]
+    metric_kind: MetricKind = "scalar"
 
     @property
     def name(self) -> str:
         return self.metric_name
 
+    @property
+    def kind(self) -> MetricKind:
+        return self.metric_kind
+
     def measure(self, run: Run) -> float:
-        try:
-            return float(self.fn(run))
-        except Exception:  # noqa: BLE001
-            return 0.0
+        v = float(self.fn(run))
+        if v != v or v in (float("inf"), float("-inf")):  # NaN / inf guard
+            raise ValueError(f"metric {self.metric_name} returned {v}")
+        return v
 
 
 # --------------------------------------------------------------- policies
 class RegressionPolicy(Protocol):
-    def evaluate(
-        self, baseline_values: list[float], candidate_values: list[float]
-    ) -> PolicyResult: ...
+    def evaluate(self, b: list[float], c: list[float]) -> PolicyResult: ...
 
 
 @dataclass(frozen=True)
@@ -106,6 +127,8 @@ class PolicyResult:
     baseline_summary: float
     candidate_summary: float
     delta: float
+    ci_low: float = 0.0
+    ci_high: float = 0.0
     detail: str = ""
 
 
@@ -115,17 +138,19 @@ def _mean(xs: list[float]) -> float:
 
 @dataclass
 class MinRate:
-    """At least *threshold* of runs must comply; candidate must not drop more
-    than *max_drop* from baseline."""
+    """Regression = candidate below *threshold* **OR** drop from baseline exceeds
+    *max_drop*. Either condition triggers — the agent must stay above the absolute
+    floor AND not degrade beyond the relative tolerance."""
 
     threshold: float = 0.95
     max_drop: float = 0.05
 
-    def evaluate(self, baseline_values: list[float], candidate_values: list[float]) -> PolicyResult:
-        b = _mean(baseline_values)
-        c = _mean(candidate_values)
-        delta = c - b
-        if c < self.threshold and delta < -self.max_drop:
+    def evaluate(self, b: list[float], c: list[float]) -> PolicyResult:
+        bm = _mean(b)
+        cm = _mean(c)
+        delta = cm - bm
+        ci_low, ci_high = _bootstrap_delta_ci(b, c)
+        if cm < self.threshold or delta < -self.max_drop:
             status = "regression"
         elif delta > self.max_drop:
             status = "improvement"
@@ -133,52 +158,90 @@ class MinRate:
             status = "stable"
         else:
             status = "uncertain"
-        return PolicyResult(status, b, c, delta)
+        return PolicyResult(status, bm, cm, delta, ci_low, ci_high)
 
 
 @dataclass
 class MaxValue:
-    """A scalar metric (e.g. latency, call count) must not exceed
-    baseline p95 + *tolerance*."""
+    """A scalar/count/duration must not exceed baseline p95 + *tolerance*."""
 
     tolerance: float = 0.0
 
-    def evaluate(self, baseline_values: list[float], candidate_values: list[float]) -> PolicyResult:
-        b_p95 = _percentile(baseline_values, 95)
-        c_p95 = _percentile(candidate_values, 95)
-        delta = c_p95 - b_p95
-        limit = b_p95 + self.tolerance
-        if c_p95 > limit and delta > 0:
+    def evaluate(self, b: list[float], c: list[float]) -> PolicyResult:
+        b95 = _pct(b, 95)
+        c95 = _pct(c, 95)
+        delta = c95 - b95
+        limit = b95 + self.tolerance
+        if c95 > limit and delta > 0:
             status = "regression"
         elif delta < -self.tolerance:
             status = "improvement"
         else:
             status = "stable"
-        return PolicyResult(status, b_p95, c_p95, delta, f"p95 limit={limit:.1f}")
+        return PolicyResult(status, b95, c95, delta, detail=f"p95 limit={limit:.1f}")
 
 
-def _percentile(xs: list[float], p: float) -> float:
+# ----------------------------------------------------------- bootstrap CI
+def _bootstrap_delta_ci(
+    b: list[float], c: list[float], *, iterations: int = 2000
+) -> tuple[float, float]:
+    import random
+
+    if not b or not c:
+        return (0.0, 0.0)
+    rng = random.Random(2026)
+    deltas = []
+    for _ in range(iterations):
+        db = _mean([rng.choice(b) for _ in b])
+        dc = _mean([rng.choice(c) for _ in c])
+        deltas.append(dc - db)
+    deltas.sort()
+    lo = deltas[int(0.025 * len(deltas))]
+    hi = deltas[int(0.975 * len(deltas))]
+    return (lo, hi)
+
+
+def _pct(xs: list[float], p: float) -> float:
     if not xs:
         return 0.0
     s = sorted(xs)
-    k = int(len(s) * p / 100)
-    k = min(k, len(s) - 1)
-    return s[k]
+    return s[min(int(len(s) * p / 100), len(s) - 1)]
 
 
 # ----------------------------------------------------------- contract
+def contract_fingerprint(contract_id: str, metric: BehaviorMetric, policy: RegressionPolicy) -> str:
+    """SHA256 of the contract spec so baseline↔candidate mismatches are detected."""
+    spec = {
+        "id": contract_id,
+        "metric_name": metric.name,
+        "metric_kind": getattr(metric, "kind", "scalar"),
+        "policy_type": type(policy).__name__,
+        "policy_attrs": {k: v for k, v in vars(policy).items() if not k.startswith("_")}
+        if hasattr(policy, "__dict__")
+        else {},
+    }
+    payload = json.dumps(spec, sort_keys=True, default=str)
+    return "sha256:" + hashlib.sha256(payload.encode()).hexdigest()
+
+
 @dataclass
 class BehavioralContract:
+    id: str
     metric: BehaviorMetric
     policy: RegressionPolicy
 
     @property
     def name(self) -> str:
-        return self.metric.name
+        return self.id
+
+    @property
+    def fingerprint(self) -> str:
+        return contract_fingerprint(self.id, self.metric, self.policy)
 
 
 __all__ = [
     "BehaviorMetric",
+    "MetricKind",
     "InvariantMetric",
     "CountMetric",
     "OutcomeMetric",
@@ -189,4 +252,5 @@ __all__ = [
     "MinRate",
     "MaxValue",
     "BehavioralContract",
+    "contract_fingerprint",
 ]

@@ -77,6 +77,10 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_diff(rest)
     if cmd == "check":
         return _cmd_check(rest)
+    if cmd == "baseline":
+        return _cmd_baseline(rest)
+    if cmd == "regress":
+        return _cmd_regress(rest)
     sys.stderr.write(f"tt: unknown command {cmd!r}\n\n")
     sys.stdout.write(HELP)
     return 2
@@ -511,6 +515,165 @@ def _cmd_check(rest: list[str]) -> int:
     print()
     print("ALL PASS" if all_ok else "INVARIANT VIOLATION(S)")
     return 0 if all_ok else 1
+
+
+def _load_contracts(path: str):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("contracts", path)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"tt: cannot load contracts from {path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return getattr(mod, "CONTRACTS", [])
+
+
+def _cmd_baseline(rest: list[str]) -> int:
+    import json as _json
+
+    sub = rest[0] if rest else ""
+    if sub == "create":
+        name = None
+        contracts_file = None
+        force = False
+        run_names: list[str] = []
+        i = 1
+        while i < len(rest):
+            a = rest[i]
+            if a == "--contracts":
+                contracts_file = rest[i + 1]
+                i += 2
+            elif a == "--force":
+                force = True
+                i += 1
+            elif name is None:
+                name = a
+                i += 1
+            else:
+                run_names.append(a)
+                i += 1
+        if not name:
+            raise SystemExit("tt baseline create NAME --contracts FILE run1 run2 ...")
+        if not contracts_file:
+            raise SystemExit("tt baseline create: --contracts FILE is required")
+        if not run_names:
+            raise SystemExit("tt baseline create: at least one run is required")
+        contracts = _load_contracts(contracts_file)
+        from ..baseline import create_baseline
+
+        try:
+            d = create_baseline(JsonlStore(".tracetape"), name, run_names, contracts, force=force)
+        except (FileExistsError, ValueError) as e:
+            sys.stderr.write(f"tt baseline: {e}\n")
+            return 2
+        print(f"baseline created: {name} ({len(run_names)} runs, {len(contracts)} contracts)")
+        print(f"  {d / 'metrics.json'}")
+        return 0
+
+    if sub == "show":
+        name = rest[1] if len(rest) > 1 else None
+        if not name:
+            raise SystemExit("tt baseline show NAME")
+        bpath = Path(".tracetape") / "baselines" / name / "metrics.json"
+        if not bpath.exists():
+            sys.stderr.write(f"tt baseline: no baseline named {name!r}\n")
+            return 2
+        data = _json.loads(bpath.read_text(encoding="utf-8"))
+        print(f"Baseline: {data['name']}")
+        print(f"Runs: {data['n']}   Created: {data.get('created_at', '?')[:10]}")
+        print()
+        print(f"{'CONTRACT':<28} {'SUMMARY':>10}")
+        print("\u2500" * 40)
+        for c in data["contracts"]:
+            if c["id"] == "__outcome__":
+                continue
+            v = c["mean"]
+            kind = c.get("kind", "scalar")
+            s = (
+                f"{v * 100:.1f}%"
+                if kind == "rate"
+                else f"{v:.0f}"
+                if kind == "count"
+                else f"{v:.2f}"
+            )
+            print(f"{c['id']:<28} {s:>10}")
+        # outcome
+        oc = next((c for c in data["contracts"] if c["id"] == "__outcome__"), None)
+        if oc:
+            print(f"{'outcome':<28} {oc['mean'] * 100:>9.1f}%")
+        return 0
+
+    raise SystemExit("tt baseline: subcommand required (create | show)")
+
+
+def _cmd_regress(rest: list[str]) -> int:
+    name = None
+    contracts_file = None
+    fail_on = "regression"
+    fmt = "text"
+    run_names: list[str] = []
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a == "--contracts":
+            contracts_file = rest[i + 1]
+            i += 2
+        elif a == "--fail-on":
+            fail_on = rest[i + 1]
+            i += 2
+        elif a == "--format":
+            fmt = rest[i + 1]
+            i += 2
+        elif name is None:
+            name = a
+            i += 1
+        else:
+            run_names.append(a)
+            i += 1
+    if not name:
+        raise SystemExit("tt regress BASELINE --contracts FILE run1 run2 ...")
+    if not contracts_file:
+        raise SystemExit("tt regress: --contracts FILE is required")
+    if not run_names:
+        raise SystemExit("tt regress: at least one candidate run is required")
+    contracts = _load_contracts(contracts_file)
+    from ..baseline import exit_code, regress, render_text
+
+    try:
+        report = regress(JsonlStore(".tracetape"), name, run_names, contracts)
+    except (FileNotFoundError, ValueError) as e:
+        sys.stderr.write(f"tt regress: {e}\n")
+        return 2
+
+    if fmt == "json":
+        import json as _json
+
+        print(
+            _json.dumps(
+                {
+                    "baseline": report.baseline_name,
+                    "n_baseline": report.n_baseline,
+                    "n_candidate": report.n_candidate,
+                    "contracts": [
+                        {
+                            "id": c.id,
+                            "status": c.status,
+                            "delta": c.delta,
+                            "ci": [c.ci_low, c.ci_high],
+                            "fingerprint_match": c.fingerprint_match,
+                        }
+                        for c in report.contracts
+                    ],
+                    "outcome_delta": report.outcome_delta,
+                    "outcome_ci": list(report.outcome_ci),
+                },
+                indent=2,
+            )
+        )
+    else:
+        print(render_text(report), end="")
+
+    return exit_code(report, fail_on=fail_on)
 
 
 if __name__ == "__main__":
