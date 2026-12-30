@@ -32,6 +32,8 @@ TraceTape — record agent traces once, replay offline, diff behavior.
 usage:
   tt record     NAME -- CMD [args...]     record a live run
   tt replay     NAME -- CMD [args...]     strict offline replay (0 upstream calls)
+  tt run        NAME [opts] -- CMD        LLM proxy: record/replay via OPENAI_BASE_URL (zero code)
+  tt proxy      NAME [opts]               stand-alone LLM proxy (print env URLs, serve until signal)
   tt fork       SOURCE --at N [opts] -- CMD [args...]   replay prefix, intervene, live suffix
   tt experiment SOURCE --at N [opts] --control N --treatment N -- CMD [args...]
   tt inspect    NAME                      show the span table for a run
@@ -92,9 +94,140 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_diagnose(rest)
     if cmd == "import":
         return _cmd_import(rest)
+    if cmd == "run":
+        return _cmd_run(rest)
+    if cmd == "proxy":
+        return _cmd_proxy(rest)
     sys.stderr.write(f"tt: unknown command {cmd!r}\n\n")
     sys.stdout.write(HELP)
     return 2
+
+
+def _parse_proxy_opts(rest: list[str]) -> tuple[str, list[str], list[str]]:
+    """Parse ``NAME [proxy flags] -- CMD`` into ``(name, opts_before_dash, cmd)``."""
+    if not rest:
+        raise SystemExit("tt: missing run NAME")
+    name = rest[0]
+    opts: list[str] = []
+    cmd: list[str] = []
+    i = 1
+    while i < len(rest):
+        if rest[i] == "--":
+            cmd = rest[i + 1 :]
+            break
+        opts.append(rest[i])
+        i += 1
+    return name, opts, list(cmd)
+
+
+def _proxy_kwargs(opts: list[str]) -> dict:
+    mode = "auto"
+    store_dir = ".tracetape"
+    host = "127.0.0.1"
+    port = 0
+    openai_upstream = "https://api.openai.com"
+    anthropic_upstream = "https://api.anthropic.com"
+    i = 0
+    while i < len(opts):
+        a = opts[i]
+        if a == "--mode" and i + 1 < len(opts):
+            mode = opts[i + 1]
+            i += 2
+        elif a == "--dir" and i + 1 < len(opts):
+            store_dir = opts[i + 1]
+            i += 2
+        elif a == "--host" and i + 1 < len(opts):
+            host = opts[i + 1]
+            i += 2
+        elif a == "--port" and i + 1 < len(opts):
+            port = int(opts[i + 1])
+            i += 2
+        elif a == "--openai-upstream" and i + 1 < len(opts):
+            openai_upstream = opts[i + 1]
+            i += 2
+        elif a == "--anthropic-upstream" and i + 1 < len(opts):
+            anthropic_upstream = opts[i + 1]
+            i += 2
+        else:
+            i += 1
+    if mode not in ("auto", "record", "replay"):
+        raise SystemExit(f"tt: invalid --mode {mode!r} (use auto, record, or replay)")
+    return {
+        "mode": mode,
+        "store_dir": store_dir,
+        "host": host,
+        "port": port,
+        "openai_upstream": openai_upstream,
+        "anthropic_upstream": anthropic_upstream,
+    }
+
+
+def _cmd_run(rest: list[str]) -> int:
+    from ..proxy.server import resolve_mode, start_proxy_server
+    from ..storage import JsonlStore
+
+    name, opts, cmd = _parse_proxy_opts(rest)
+    if not cmd:
+        raise SystemExit("tt run: no command given (use: tt run NAME [opts] -- CMD ...)")
+    kw = _proxy_kwargs(opts)
+    store = JsonlStore(kw["store_dir"])
+    effective = resolve_mode(kw["mode"], store, name)
+    session_kw = {
+        "store": store,
+        "run_name": name,
+        "mode": effective,
+        "openai_upstream": kw["openai_upstream"],
+        "anthropic_upstream": kw["anthropic_upstream"],
+    }
+    from ..proxy.server import ProxySession
+
+    session = ProxySession(**session_kw)
+    server = start_proxy_server(session, host=kw["host"], port=kw["port"])
+    host_out, port_out = server.server_address
+    base = f"http://{host_out}:{port_out}"
+
+    env = os.environ.copy()
+    env["TRACETAPE_PROXY_URL"] = base
+    env["OPENAI_BASE_URL"] = f"{base}/v1"
+    env["ANTHROPIC_BASE_URL"] = base
+    env["TRACETAPE_RUN"] = name
+    env["TRACETAPE_MODE"] = effective
+    if effective == "replay":
+        env.setdefault("OPENAI_API_KEY", "tt-replay")
+        env.setdefault("ANTHROPIC_API_KEY", "tt-replay")
+
+    rc = 1
+    try:
+        proc = subprocess.run(cmd, env=env)
+        rc = proc.returncode
+    finally:
+        server.shutdown()
+        session.finalize(outcome_ok=rc == 0)
+        session.finalize_replay_completeness()
+
+    if session.replay_miss:
+        return rc if rc != 0 else 1
+    return rc
+
+
+def _cmd_proxy(rest: list[str]) -> int:
+    from ..proxy.server import ProxySession, resolve_mode, serve_proxy
+    from ..storage import JsonlStore
+
+    name, opts, _cmd = _parse_proxy_opts(rest)
+    if _cmd:
+        raise SystemExit("tt proxy: unexpected command after -- (proxy has no subprocess)")
+    kw = _proxy_kwargs(opts)
+    store = JsonlStore(kw["store_dir"])
+    effective = resolve_mode(kw["mode"], store, name)
+    session = ProxySession(
+        store=store,
+        run_name=name,
+        mode=effective,
+        openai_upstream=kw["openai_upstream"],
+        anthropic_upstream=kw["anthropic_upstream"],
+    )
+    return serve_proxy(session, host=kw["host"], port=kw["port"])
 
 
 def _split_name_cmd(rest: list[str]) -> tuple[str, str | None, list[str]]:

@@ -41,12 +41,28 @@ tt replay demo -- python agent.py
 tt diff v1 v2
 ```
 
+### Zero-code LLM record/replay (`tt run`)
+
+Point any OpenAI- or Anthropic-compatible client at a local proxy — no `VCR` or adapter changes in your app:
+
+```bash
+# First run records LLM HTTP to .tracetape/runs/demo/events.jsonl; second run replays offline
+tt run demo -- python my_agent.py
+tt run demo -- python my_agent.py
+
+# Tool side-effects still need @vcr.tool or vcr.pydantic_ai(...) in code
+```
+
+`tt run` injects `OPENAI_BASE_URL` / `ANTHROPIC_BASE_URL` at the proxy and writes standard `Kind.LLM` spans, so `tt inspect`, `tt diff`, and `tt regress` work unchanged.
+
 <details>
 <summary>📖 Full CLI reference</summary>
 
 ```bash
 tt record     NAME -- CMD           # record a live run
 tt replay     NAME -- CMD           # strict offline replay
+tt run        NAME [opts] -- CMD     # zero-code LLM proxy record/replay (auto mode)
+tt proxy      NAME [opts]           # stand-alone proxy; prints BASE_URL lines
 tt fork       SRC --at N -- CMD     # replay prefix → intervene → live suffix
 tt experiment SRC --at N -- CMD     # control ×n / treatment ×n fresh rollouts
 tt inspect    NAME                  # span table for a run
