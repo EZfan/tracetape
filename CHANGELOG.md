@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.6.1] — 2026-12-30
+
+- **Real pydantic-ai + `tt run` E2E** (PR #6): `examples/pydantic_ai_agent.py` runs a real
+  `pydantic_ai.Agent` against an OpenAI-compatible model via `tt run` (proxy LLM cassettes +
+  `vcr.pydantic_ai` tool record/replay). Fixes for combined proxy + in-process VCR: attach to
+  an existing cassette instead of wiping it, per-kind replay engines, and non-finalizing VCR
+  writers when the proxy owns the manifest.
+- **PyPI Trusted Publishing** (PR #6): `.github/workflows/publish.yml` publishes sdist/wheel on
+  GitHub Release with OIDC (`pypa/gh-action-pypi-publish`).
+- **Project URLs** (PR #6): `pyproject.toml` `[project.urls]` for Homepage, Repository, and Issues.
+- **Retention & redaction hardening** (PR #5): zero-clutter retention policy; token-count fields
+  no longer over-redacted; expanded e2e workflow coverage.
+- **`tt run` / `tt proxy`** (PR #4): zero-dependency LLM HTTP proxy + `OPENAI_BASE_URL` injection.
+
 ## [0.6.0] — 2026-12-30
 
 - **Pytest plugin & import** (PR #1): `pytest --tracetape`, external JSONL/ATIF

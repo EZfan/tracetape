@@ -276,6 +276,16 @@ class JsonlStore:
         )
         return RunWriter(rd, manifest)
 
+    def attach(self, name: str) -> tuple[RunWriter, dict[str, int]]:
+        """Append to an existing run (``tt run`` proxy + in-process ``VCR`` tools)."""
+        rd = self.run_dir(name)
+        events_path = rd / "events.jsonl"
+        if not events_path.exists():
+            raise FileNotFoundError(f"No TraceTape run named {name!r} under {self.root}")
+        manifest = json.loads((rd / "manifest.json").read_text(encoding="utf-8"))
+        checkpoint = _events_checkpoint(events_path)
+        return RunWriter(rd, manifest), checkpoint
+
     def load(self, name: str) -> Run:
         rd = self.run_dir(name)
         if not (rd / "events.jsonl").exists():
@@ -324,6 +334,24 @@ class JsonlStore:
             writer.emit(ev)
         writer.finalize(status="completed", outcome=outcome, duration_ms=duration_ms)
         return rd
+
+
+def _events_checkpoint(path: Path) -> dict[str, int]:
+    """Return ``max_seq`` and ``max_span_counter`` already present in *path*."""
+    max_seq = 0
+    max_span = 0
+    if not path.exists():
+        return {"max_seq": 0, "max_span_counter": 0}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        ev = json.loads(line)
+        max_seq = max(max_seq, int(ev.get("seq") or 0))
+        sid = ev.get("span_id")
+        if isinstance(sid, str) and sid.startswith("s") and sid[1:].isdigit():
+            max_span = max(max_span, int(sid[1:]))
+    return {"max_seq": max_seq, "max_span_counter": max_span}
 
 
 def _reconstruct_spans(path: Path, blobs: BlobStore) -> list[Span]:

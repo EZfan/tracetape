@@ -171,7 +171,8 @@ class ProxySession:
             self.writer.add_adapter("proxy")
         else:
             run = store.load(run_name)
-            self.replay = ReplayEngine(run.spans)
+            llm_spans = [s for s in run.spans if s.kind == Kind.LLM]
+            self.replay = ReplayEngine(llm_spans)
 
     def _next_seq(self) -> int:
         self.seq += 1
