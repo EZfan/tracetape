@@ -123,6 +123,50 @@ def test_fork_cli_observation_replace(tmp_path):
     assert "observation_replace" in g.stdout
 
 
+def test_help_lists_v06_commands(tmp_path):
+    r = _tt(["--help"], tmp_path)
+    assert r.returncode == 0
+    for token in ("baseline", "regress", "diagnose", "import"):
+        assert token in r.stdout
+
+
+def test_diagnose_cli_missing_run(tmp_path):
+    r = _tt(["diagnose", "missing", "--reference", "also-missing"], tmp_path)
+    assert r.returncode == 2
+    assert "diagnose" in r.stderr.lower() or "No TraceTape" in r.stderr
+
+
+def test_diagnose_cli_with_imported_runs(tmp_path):
+    fix = Path(__file__).resolve().parent / "fixtures"
+    store = tmp_path / ".tracetape"
+    _tt(
+        ["import", "fail", "--from", "atif", str(fix / "sample.atif.json"), "--store", str(store)],
+        tmp_path,
+    )
+    _tt(
+        [
+            "import",
+            "ref",
+            "--from",
+            "atif",
+            str(fix / "sample_ref.atif.json"),
+            "--store",
+            str(store),
+        ],
+        tmp_path,
+    )
+    r = _tt(["diagnose", "fail", "--reference", "ref", "--budget", "6", "--top-k", "1"], tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert "Counterfactual" in r.stdout or "candidates" in r.stdout.lower()
+
+
+def test_import_cli(tmp_path):
+    fix = Path(__file__).resolve().parent / "fixtures" / "compact.jsonl"
+    r = _tt(["import", "fromjsonl", "--from", "jsonl", str(fix)], tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / ".tracetape" / "runs" / "fromjsonl").exists()
+
+
 def test_stateful_fork_isolated(tmp_path):
     """A fork of a workspace-recorded run restores boundary state into a temp
     workspace and never touches the user's checkout."""

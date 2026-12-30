@@ -37,6 +37,9 @@ dev = [
 [project.scripts]
 tt = "tracetape.cli.main:main"
 
+[project.entry-points.pytest11]
+tracetape = "tracetape.pytest_plugin"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
@@ -51,6 +54,7 @@ version = { attr = "tracetape._version.__version__" }
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff]
 line-length = 100

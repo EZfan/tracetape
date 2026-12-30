@@ -1,15 +1,15 @@
 # TraceTape benchmark
 
-Synthetic 50-trace run (pure CPU, no network, no API key).
+Synthetic 10-trace run (pure CPU, no network, no API key).
 
 | metric                    | value |
 |---------------------------|-------|
 | replay fidelity           | 100.0% |
 | first-divergence accuracy | 100.0% |
-| record wall time          | 2769.8 ms |
-| replay wall time          | 1217.8 ms |
-| replay speedup            | 2.3x |
-| upstream calls (live)     | 273 |
+| record wall time          | 242.1 ms |
+| replay wall time          | 16.6 ms |
+| replay speedup            | 14.6x |
+| upstream calls (live)     | 49 |
 | upstream calls (replay)   | 0 |
 
 ## Method
