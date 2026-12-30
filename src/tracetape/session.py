@@ -498,3 +498,8 @@ class VCR:
         from .adapters.anthropic import wrap_anthropic
 
         return wrap_anthropic(self, client)
+
+    def pydantic_ai(self, **kwargs):
+        from .vcr import pydantic_ai as _pydantic_ai
+
+        return _pydantic_ai(self, **kwargs)

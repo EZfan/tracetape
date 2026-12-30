@@ -1,16 +1,15 @@
 # Changelog
 
-## Unreleased
+## [0.6.0] — 2026-12-30
 
-### v0.6.0 (in progress)
-
-- **OpenAI streaming**: `stream=True` for Chat Completions and Responses API — record
-  raw SSE and replay offline so SDK stream iterators work with zero upstream calls.
-- **OpenAI 3.x**: `openai>=3` / `httpx2` transport support alongside `openai` 1.x/2.x
-  (`httpx`).
-- **Anthropic adapter**: `vcr.anthropic(client)` for sync/async `messages.create`,
-  including streaming SSE record/replay (`tracetape[anthropic]` extra).
-- PR1 follow-ups: remove dead JSONL importer branch, document `tt import` in README.
+- **Pytest plugin & import** (PR #1): `pytest --tracetape`, external JSONL/ATIF
+  `tt import`, `tt diagnose` counterfactual sensitivity scan, hygiene fixes.
+- **OpenAI streaming & Anthropic** (PR #2): `stream=True` record/replay for OpenAI Chat
+  Completions and Responses API; `openai>=3` / `httpx2` transport; `vcr.anthropic(client)`
+  (`tracetape[anthropic]` extra).
+- **Pydantic AI tools** (PR #3): `vcr.pydantic_ai(...)` capability for
+  `pydantic_ai.Agent` — record/replay tool calls with optional side-effect blocking during
+  record (`tracetape[pydantic-ai]` extra; targets `pydantic/pydantic-ai#13115`).
 
 ## v0.5.0 (2026-08-14)
 - **Counterfactual sensitivity diagnosis**: `diagnose/` package (candidate extraction
