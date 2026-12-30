@@ -466,3 +466,176 @@ def test_proxy_handler_replay_mismatch_returns_599():
     assert status == 599
     assert b"ReplayMismatch" in payload
     shutil.rmtree(store_root, ignore_errors=True)
+
+
+def test_keep_on_fail_removes_successful_record(tmp_path: Path):
+    state = _UpstreamState()
+    upstream = _start_upstream(state)
+    up_base = f"http://127.0.0.1:{upstream.server_address[1]}"
+    script = tmp_path / "client.py"
+    script.write_text(CHAT_CLIENT, encoding="utf-8")
+    run_dir = tmp_path / ".tracetape" / "runs" / "okrun"
+    r = _tt(
+        [
+            "run",
+            "okrun",
+            "--mode",
+            "record",
+            "--keep-on-fail",
+            "--openai-upstream",
+            up_base,
+            "--",
+            sys.executable,
+            str(script),
+        ],
+        tmp_path,
+    )
+    assert r.returncode == 0
+    assert not run_dir.exists()
+    upstream.shutdown()
+
+
+def test_keep_on_fail_retains_failed_child(tmp_path: Path):
+    state = _UpstreamState()
+    upstream = _start_upstream(state)
+    up_base = f"http://127.0.0.1:{upstream.server_address[1]}"
+    fail_script = tmp_path / "fail.py"
+    fail_script.write_text(
+        CHAT_CLIENT + "\nimport sys\nsys.exit(3)\n",
+        encoding="utf-8",
+    )
+    run_dir = tmp_path / ".tracetape" / "runs" / "badrun"
+    r = _tt(
+        [
+            "run",
+            "badrun",
+            "--mode",
+            "record",
+            "--keep-on-fail",
+            "--openai-upstream",
+            up_base,
+            "--",
+            sys.executable,
+            str(fail_script),
+        ],
+        tmp_path,
+    )
+    assert r.returncode == 3
+    assert run_dir.exists()
+    assert "kept failed run" in r.stderr
+    upstream.shutdown()
+
+
+def test_replay_never_deletes_cassette_with_keep_on_fail(tmp_path: Path):
+    state = _UpstreamState()
+    upstream = _start_upstream(state)
+    up_base = f"http://127.0.0.1:{upstream.server_address[1]}"
+    script = tmp_path / "client.py"
+    script.write_text(CHAT_CLIENT, encoding="utf-8")
+    _tt(
+        [
+            "run",
+            "cass",
+            "--mode",
+            "record",
+            "--openai-upstream",
+            up_base,
+            "--",
+            sys.executable,
+            str(script),
+        ],
+        tmp_path,
+    )
+    upstream.shutdown()
+    run_dir = tmp_path / ".tracetape" / "runs" / "cass"
+    assert run_dir.exists()
+    r = _tt(
+        [
+            "run",
+            "cass",
+            "--mode",
+            "replay",
+            "--keep-on-fail",
+            "--openai-upstream",
+            up_base,
+            "--",
+            sys.executable,
+            str(script),
+        ],
+        tmp_path,
+    )
+    assert r.returncode == 0
+    assert run_dir.exists()
+
+
+def test_max_runs_prunes_oldest(tmp_path: Path):
+    state = _UpstreamState()
+    upstream = _start_upstream(state)
+    up_base = f"http://127.0.0.1:{upstream.server_address[1]}"
+    script = tmp_path / "client.py"
+    script.write_text(CHAT_CLIENT, encoding="utf-8")
+    for i in range(3):
+        _tt(
+            [
+                "run",
+                f"run{i}",
+                "--mode",
+                "record",
+                "--max-runs",
+                "2",
+                "--openai-upstream",
+                up_base,
+                "--",
+                sys.executable,
+                str(script),
+            ],
+            tmp_path,
+        )
+    runs = list((tmp_path / ".tracetape" / "runs").iterdir())
+    assert len(runs) == 2
+    names = {p.name for p in runs}
+    assert "run0" not in names
+    assert "run2" in names
+    upstream.shutdown()
+
+
+def test_env_max_runs_and_keep_on_fail(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("TRACETAPE_MAX_RUNS", "1")
+    monkeypatch.setenv("TRACETAPE_KEEP_ON_FAIL", "1")
+    state = _UpstreamState()
+    upstream = _start_upstream(state)
+    up_base = f"http://127.0.0.1:{upstream.server_address[1]}"
+    script = tmp_path / "client.py"
+    script.write_text(CHAT_CLIENT, encoding="utf-8")
+    _tt(
+        [
+            "run",
+            "only",
+            "--mode",
+            "record",
+            "--openai-upstream",
+            up_base,
+            "--",
+            sys.executable,
+            str(script),
+        ],
+        tmp_path,
+    )
+    assert not (tmp_path / ".tracetape" / "runs" / "only").exists()
+    upstream.shutdown()
+
+
+def test_gc_cli(tmp_path: Path):
+    import time
+
+    store = tmp_path / ".tracetape"
+    store.mkdir(parents=True)
+    runs = store / "runs"
+    runs.mkdir()
+    for name in ("a", "b", "c"):
+        (runs / name).mkdir()
+        time.sleep(0.02)
+    r = _tt(["gc", "--keep", "2", "--dir", str(store)], tmp_path)
+    assert r.returncode == 0
+    assert "removed 1 run" in r.stdout
+    assert len(list(runs.iterdir())) == 2

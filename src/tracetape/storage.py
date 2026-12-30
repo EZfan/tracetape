@@ -369,3 +369,67 @@ def _reconstruct_spans(path: Path, blobs: BlobStore) -> list[Span]:
     finished.extend(started.values())
     finished.sort(key=lambda s: s.seq_start)
     return finished
+
+
+def events_highwater(events_path: Path) -> tuple[int, int]:
+    """Return ``(max_seq, max_span_num)`` from an existing ``events.jsonl`` log."""
+    max_seq = 0
+    max_span = 0
+    if not events_path.exists():
+        return max_seq, max_span
+    for line in events_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        seq = ev.get("seq")
+        if isinstance(seq, int) and seq > max_seq:
+            max_seq = seq
+        sid = ev.get("span_id")
+        if isinstance(sid, str) and sid.startswith("s") and sid[1:].isdigit():
+            max_span = max(max_span, int(sid[1:]))
+    return max_seq, max_span
+
+
+def append_writer(store: JsonlStore, name: str) -> RunWriter:
+    """Open an existing run for append (does not delete prior events)."""
+    rd = store.run_dir(name)
+    if not (rd / "events.jsonl").exists():
+        raise FileNotFoundError(f"No TraceTape run named {name!r} under {store.root}")
+    manifest = json.loads((rd / "manifest.json").read_text(encoding="utf-8"))
+    return RunWriter(rd, manifest)
+
+
+def prune_runs(
+    root: str | Path,
+    keep: int,
+    *,
+    exclude: frozenset[str] | None = None,
+) -> int:
+    """Drop oldest run directories under ``root/runs/``, keeping at most *keep* newest.
+
+    Names in *exclude* (filesystem-safe run dir names) are never removed.
+    """
+    if keep < 1:
+        raise ValueError("keep must be >= 1")
+    exclude = exclude or frozenset()
+    base = Path(root) / "runs"
+    if not base.is_dir():
+        return 0
+    dirs = [p for p in base.iterdir() if p.is_dir()]
+    dirs.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    keep_names: set[str] = set(exclude)
+    for p in dirs:
+        if p.name in keep_names:
+            continue
+        if len(keep_names) < keep:
+            keep_names.add(p.name)
+    removed = 0
+    for p in dirs:
+        if p.name not in keep_names:
+            shutil.rmtree(p)
+            removed += 1
+    return removed

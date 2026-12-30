@@ -37,3 +37,47 @@ def test_custom_patterns_only():
 def test_default_patterns_present():
     for p in ("authorization", "api_key", "token", "secret", "cookie"):
         assert p in DEFAULT_PATTERNS
+
+
+def test_llm_token_count_fields_preserved():
+    r = Redactor()
+    body = {
+        "model": "gpt-4o",
+        "max_tokens": 1024,
+        "max_completion_tokens": 512,
+        "messages": [{"role": "user", "content": "hi"}],
+        "usage": {
+            "prompt_tokens": 50,
+            "completion_tokens": 20,
+            "total_tokens": 70,
+            "input_tokens": 50,
+            "output_tokens": 20,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+        },
+    }
+    out = r.redact(body)
+    assert out["max_tokens"] == 1024
+    assert out["usage"]["prompt_tokens"] == 50
+    assert out["usage"]["completion_tokens"] == 20
+
+
+def test_credential_token_keys_still_redacted():
+    r = Redactor()
+    payload = {
+        "access_token": "at-live",
+        "refresh_token": "rt-live",
+        "auth_token": "au-live",
+        "api_token": "ap-live",
+        "id_token": "id-live",
+        "session_token": "st-live",
+        "csrf_token": "csrf-live",
+        "authorization": "Bearer secret",
+        "api_key": "sk-secret",
+    }
+    out = r.redact(payload)
+    assert out == {k: "<redacted>" for k in payload}
+
+
+def test_bare_token_key_redacted():
+    assert Redactor().redact({"token": "credential"}) == {"token": "<redacted>"}

@@ -31,7 +31,51 @@ DEFAULT_PATTERNS: tuple[str, ...] = (
     "credential",
 )
 
+# Standard LLM usage / limit fields (never credentials).
+_TOKEN_COUNT_KEYS: frozenset[str] = frozenset(
+    {
+        "max_tokens",
+        "max_completion_tokens",
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+    }
+)
+
 _REDACTED = "<redacted>"
+
+
+def _numeric_scalar(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _is_usage_dict(v: Any) -> bool:
+    if not isinstance(v, dict) or not v:
+        return False
+    return all(_numeric_scalar(x) for x in v.values())
+
+
+def is_token_count_field(key: Any, value: Any = None) -> bool:
+    """True when *key* names an LLM token budget or usage counter, not a secret."""
+    if not isinstance(key, str):
+        return False
+    k = key.lower()
+    if k in _TOKEN_COUNT_KEYS:
+        return True
+    if k.endswith("_tokens"):
+        if value is None:
+            return True
+        if _numeric_scalar(value):
+            return True
+        if _is_usage_dict(value):
+            return True
+    if k == "tokens" and _numeric_scalar(value):
+        return True
+    return False
 
 
 class Redactor:
@@ -50,7 +94,9 @@ class Redactor:
     def active(self) -> bool:
         return bool(self._pats)
 
-    def is_sensitive(self, key: Any) -> bool:
+    def is_sensitive(self, key: Any, value: Any = None) -> bool:
+        if is_token_count_field(key, value):
+            return False
         k = _normalize(key)
         return any(p and _normalize(p) in k for p in self._pats)
 
@@ -64,7 +110,7 @@ class Redactor:
         if isinstance(obj, dict):
             out: dict[Any, Any] = {}
             for k, v in obj.items():
-                out[k] = _REDACTED if self.is_sensitive(k) else self._walk(v)
+                out[k] = _REDACTED if self.is_sensitive(k, v) else self._walk(v)
             return out
         if isinstance(obj, list):
             return [self._walk(v) for v in obj]
