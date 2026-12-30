@@ -1,5 +1,5 @@
 from tracetape.schema import Kind
-from tracetape.storage import BlobStore, JsonlStore
+from tracetape.storage import BlobStore, JsonlStore, prune_runs
 
 
 def _emit_basic(writer):
@@ -93,3 +93,17 @@ def test_overwrite_on_create(store_root):
     # re-create wipes the previous recording
     store.create("r")
     assert store.load("r").spans == []
+
+
+def test_prune_runs_excludes_current(store_root):
+    import time
+
+    store = JsonlStore(store_root)
+    for name in ("old", "mid", "new"):
+        w = store.create(name)
+        w.finalize(status="completed", outcome="pass", duration_ms=1.0)
+        time.sleep(0.02)
+    removed = prune_runs(store.root, 2, exclude=frozenset({"old"}))
+    assert removed == 1
+    left = set(store.list_runs())
+    assert left == {"old", "new"}

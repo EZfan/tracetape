@@ -216,7 +216,10 @@ def _run_agent(
     stream: bool = False,
     extra_env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess:
-    env = {"TRACETAPE_AGENT_STREAM": "1" if stream else "0"}
+    env = {
+        "TRACETAPE_AGENT_STREAM": "1" if stream else "0",
+        "OPENAI_API_KEY": "sk-live-secret-e2e-9999",
+    }
     if extra_env:
         env.update(extra_env)
     return _tt(
@@ -255,20 +258,27 @@ def test_pydantic_ai_tt_run_record_offline_replay(tmp_path: Path, stream: bool):
 
     events_path = tmp_path / ".tracetape" / "runs" / run_name / "events.jsonl"
     events_raw = events_path.read_text(encoding="utf-8")
-    assert "sk-" not in events_raw or "<redacted>" in events_raw
-    assert "Bearer" not in events_raw or "<redacted>" in events_raw
-    assert "total_tokens" in events_raw or "usage" in events_raw
+    assert "sk-live-secret-e2e-9999" not in events_raw
+    assert "Bearer sk-live-secret-e2e-9999" not in events_raw
 
     from tracetape.schema import Kind
     from tracetape.storage import JsonlStore
 
     run = JsonlStore(tmp_path / ".tracetape").load(run_name)
-    kinds = {s.kind for s in run.spans}
-    assert Kind.LLM in kinds
-    assert Kind.TOOL in kinds
-    tool_names = {s.name for s in run.spans if s.kind == Kind.TOOL}
+    llm_spans = [s for s in run.spans if s.kind == Kind.LLM]
+    tool_spans = [s for s in run.spans if s.kind == Kind.TOOL]
+    assert len(llm_spans) == 3
+    assert len(tool_spans) == 2
+    assert len({s.id for s in run.spans}) == len(run.spans)
+    tool_names = {s.name for s in tool_spans}
     assert "get_order" in tool_names
     assert "refund_order" in tool_names
+    if stream is False:
+        assert "total_tokens" in events_raw
+        body = llm_spans[0].output.get("body") if isinstance(llm_spans[0].output, dict) else None
+        assert isinstance(body, dict)
+        usage = body.get("usage") or {}
+        assert usage.get("total_tokens") == 30
 
     upstream.shutdown()
     before = state.count
@@ -340,8 +350,8 @@ CONTRACTS = [
 
 
 def test_wheel_metadata_zero_runtime_deps():
-    import shutil
     import tempfile
+    import zipfile
 
     try:
         from build.__main__ import main as build_main
@@ -350,24 +360,19 @@ def test_wheel_metadata_zero_runtime_deps():
 
     with tempfile.TemporaryDirectory() as td:
         td_path = Path(td)
-        if (ROOT / "dist").exists():
-            shutil.rmtree(ROOT / "dist")
         build_main(["--outdir", str(td_path), str(ROOT)])
         wheels = list(td_path.glob("tracetape-0.6.1*.whl"))
-        assert wheels, list(td_path.iterdir())
+        sdists = list(td_path.glob("tracetape-0.6.1*.tar.gz"))
+        assert wheels and sdists, list(td_path.iterdir())
         proc = subprocess.run(
-            [sys.executable, "-m", "twine", "check", *(str(w) for w in wheels)],
+            [sys.executable, "-m", "twine", "check", *(str(p) for p in wheels + sdists)],
             capture_output=True,
             text=True,
-            cwd=str(ROOT),
         )
-        if proc.returncode != 0 and "No module named twine" in (proc.stderr or ""):
-            import zipfile
+        assert proc.returncode == 0, proc.stderr + proc.stdout
 
-            with zipfile.ZipFile(wheels[0]) as zf:
-                meta = zf.read("tracetape-0.6.1.dist-info/METADATA").decode()
-            assert (
-                "Requires-Dist:" not in meta or "Requires-Dist: openai" not in meta.split("\n\n")[0]
-            )
-        else:
-            assert proc.returncode == 0, proc.stderr + proc.stdout
+        with zipfile.ZipFile(wheels[0]) as zf:
+            meta = zf.read("tracetape-0.6.1.dist-info/METADATA").decode()
+        for line in meta.splitlines():
+            if line.startswith("Requires-Dist:"):
+                assert "; extra ==" in line, line

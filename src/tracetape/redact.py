@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from re import Pattern
 from typing import Any
 
 
@@ -31,7 +32,68 @@ DEFAULT_PATTERNS: tuple[str, ...] = (
     "credential",
 )
 
+# Standard LLM usage / limit fields (never credentials).
+_TOKEN_COUNT_KEYS: frozenset[str] = frozenset(
+    {
+        "max_tokens",
+        "max_completion_tokens",
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+    }
+)
+
 _REDACTED = "<redacted>"
+
+# High-confidence secret shapes embedded in free text (order: more specific first).
+_SECRET_STRING_PATTERNS: tuple[Pattern[str], ...] = tuple(
+    re.compile(p)
+    for p in (
+        r"sk-ant-[A-Za-z0-9_-]{16,}",
+        r"sk-[A-Za-z0-9_-]{16,}",
+        r"gh[pousr]_[A-Za-z0-9]{20,}",
+        r"AIza[0-9A-Za-z_-]{30,}",
+        r"Bearer\s+\S{12,}",
+    )
+)
+
+
+def _numeric_scalar(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _is_numeric_tree(v: Any) -> bool:
+    """True for numeric scalars or dicts whose values are numeric trees."""
+    if _numeric_scalar(v):
+        return True
+    if not isinstance(v, dict) or not v:
+        return False
+    return all(_is_numeric_tree(x) for x in v.values())
+
+
+def is_token_count_field(key: Any, value: Any = None) -> bool:
+    """True when *key* names an LLM token budget/usage counter with a safe *value*."""
+    if not isinstance(key, str) or value is None:
+        return False
+    k = key.lower()
+    if k == "usage":
+        return _is_numeric_tree(value)
+    if k in _TOKEN_COUNT_KEYS or k.endswith("_tokens"):
+        return _numeric_scalar(value) or _is_numeric_tree(value)
+    if k == "tokens":
+        return _numeric_scalar(value)
+    return False
+
+
+def _redact_string_secrets(s: str) -> str:
+    out = s
+    for pat in _SECRET_STRING_PATTERNS:
+        out = pat.sub(_REDACTED, out)
+    return out
 
 
 class Redactor:
@@ -50,7 +112,9 @@ class Redactor:
     def active(self) -> bool:
         return bool(self._pats)
 
-    def is_sensitive(self, key: Any) -> bool:
+    def is_sensitive(self, key: Any, value: Any = None) -> bool:
+        if is_token_count_field(key, value):
+            return False
         k = _normalize(key)
         return any(p and _normalize(p) in k for p in self._pats)
 
@@ -64,10 +128,12 @@ class Redactor:
         if isinstance(obj, dict):
             out: dict[Any, Any] = {}
             for k, v in obj.items():
-                out[k] = _REDACTED if self.is_sensitive(k) else self._walk(v)
+                out[k] = _REDACTED if self.is_sensitive(k, v) else self._walk(v)
             return out
         if isinstance(obj, list):
             return [self._walk(v) for v in obj]
+        if isinstance(obj, str):
+            return _redact_string_secrets(obj)
         return obj
 
 
@@ -98,4 +164,6 @@ def _value_is_redacted(v: Any) -> bool:
         return contains_redaction(v)
     if isinstance(v, list):
         return any(_value_is_redacted(x) for x in v)
+    if isinstance(v, str):
+        return _REDACTED in v
     return False

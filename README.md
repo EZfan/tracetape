@@ -56,6 +56,8 @@ tt run demo -- python my_agent.py
 
 `tt run` injects `OPENAI_BASE_URL` / `ANTHROPIC_BASE_URL` at the proxy and writes standard `Kind.LLM` spans, so `tt inspect`, `tt diff`, and `tt regress` work unchanged.
 
+Use `--keep-on-fail` (or `TRACETAPE_KEEP_ON_FAIL=1`) to drop successful record-mode cassettes automatically and keep disk clean; failed runs are retained and the save path is printed on stderr. `--max-runs N` (or `TRACETAPE_MAX_RUNS=N`) caps how many run directories are kept under `.tracetape/runs/` after each `tt run` / `tt proxy`. Run `tt gc --keep N` to prune oldest runs manually.
+
 <details>
 <summary>📖 Full CLI reference</summary>
 
@@ -64,6 +66,7 @@ tt record     NAME -- CMD           # record a live run
 tt replay     NAME -- CMD           # strict offline replay
 tt run        NAME [opts] -- CMD     # zero-code LLM proxy record/replay (auto mode)
 tt proxy      NAME [opts]           # stand-alone proxy; prints BASE_URL lines
+tt gc         --keep N [--dir PATH] # prune oldest runs (ring buffer)
 tt fork       SRC --at N -- CMD     # replay prefix → intervene → live suffix
 tt experiment SRC --at N -- CMD     # control ×n / treatment ×n fresh rollouts
 tt inspect    NAME                  # span table for a run

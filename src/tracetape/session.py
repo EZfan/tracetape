@@ -116,13 +116,24 @@ class Runtime:
         self.is_fork = False
         self.workspace_backend = None  # set when recording with workspace state capture
 
+    def _sync_from_log(self) -> None:
+        if not _env("TRACETAPE_PROXY_URL") or self.writer is None:
+            return
+        from .storage import events_highwater
+
+        max_seq, max_s, _ = events_highwater(self.writer.events_path)
+        self.seq = max(self.seq, max_seq)
+        self._span_counter = max(self._span_counter, max_s)
+
     def next_seq(self) -> int:
+        self._sync_from_log()
         self.seq += 1
         return self.seq
 
     def new_span_id(self) -> str:
         # span_id is independent of event seq so copied (fork prefix) and live
         # spans can never collide, and ids stay unique within a run.
+        self._sync_from_log()
         self._span_counter += 1
         return f"s{self._span_counter}"
 
@@ -303,7 +314,7 @@ class _RunContext:
             if _proxy_child() and vcr.store.exists(vcr.name):
                 rt.writer, ckpt = vcr.store.attach(vcr.name)
                 rt.seq = ckpt["max_seq"]
-                rt._span_counter = ckpt["max_span_counter"]
+                rt._span_counter = ckpt["max_s_span_counter"]
             else:
                 rt.writer = vcr.store.create(vcr.name)
             if vcr.workspace and not _proxy_child():

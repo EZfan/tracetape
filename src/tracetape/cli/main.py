@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,7 +25,7 @@ from pathlib import Path
 
 from .. import __version__
 from ..schema import Kind
-from ..storage import BlobStore, JsonlStore, _safe_name
+from ..storage import BlobStore, JsonlStore, _safe_name, prune_runs
 
 HELP = """\
 TraceTape — record agent traces once, replay offline, diff behavior.
@@ -34,6 +35,7 @@ usage:
   tt replay     NAME -- CMD [args...]     strict offline replay (0 upstream calls)
   tt run        NAME [opts] -- CMD        LLM proxy: record/replay via OPENAI_BASE_URL (zero code)
   tt proxy      NAME [opts]               stand-alone LLM proxy (print env URLs, serve until signal)
+  tt gc         --keep N [--dir .tracetape]   prune oldest runs (ring buffer)
   tt fork       SOURCE --at N [opts] -- CMD [args...]   replay prefix, intervene, live suffix
   tt experiment SOURCE --at N [opts] --control N --treatment N -- CMD [args...]
   tt inspect    NAME                      show the span table for a run
@@ -55,6 +57,8 @@ examples:
   tt replay demo -- python agent.py
   tt fork demo --at 4 --replace-output fix.json -- python agent.py
   tt diff v1 v2
+  tt run demo --keep-on-fail --max-runs 5 -- python agent.py
+  tt gc --keep 10
 """
 
 
@@ -98,6 +102,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_run(rest)
     if cmd == "proxy":
         return _cmd_proxy(rest)
+    if cmd == "gc":
+        return _cmd_gc(rest)
     sys.stderr.write(f"tt: unknown command {cmd!r}\n\n")
     sys.stdout.write(HELP)
     return 2
@@ -120,6 +126,11 @@ def _parse_proxy_opts(rest: list[str]) -> tuple[str, list[str], list[str]]:
     return name, opts, list(cmd)
 
 
+def _env_truthy(key: str) -> bool:
+    v = os.environ.get(key)
+    return v is not None and v.strip().lower() in ("1", "true", "yes", "on")
+
+
 def _proxy_kwargs(opts: list[str]) -> dict:
     mode = "auto"
     store_dir = ".tracetape"
@@ -127,6 +138,10 @@ def _proxy_kwargs(opts: list[str]) -> dict:
     port = 0
     openai_upstream = "https://api.openai.com"
     anthropic_upstream = "https://api.anthropic.com"
+    keep_on_fail = False
+    max_runs: int | None = None
+    keep_on_fail_flag = False
+    max_runs_flag = False
     i = 0
     while i < len(opts):
         a = opts[i]
@@ -148,10 +163,28 @@ def _proxy_kwargs(opts: list[str]) -> dict:
         elif a == "--anthropic-upstream" and i + 1 < len(opts):
             anthropic_upstream = opts[i + 1]
             i += 2
+        elif a == "--keep-on-fail":
+            keep_on_fail = True
+            keep_on_fail_flag = True
+            i += 1
+        elif a == "--max-runs" and i + 1 < len(opts):
+            max_runs = int(opts[i + 1])
+            if max_runs < 1:
+                raise SystemExit("tt: --max-runs must be >= 1")
+            max_runs_flag = True
+            i += 2
         else:
             i += 1
     if mode not in ("auto", "record", "replay"):
         raise SystemExit(f"tt: invalid --mode {mode!r} (use auto, record, or replay)")
+    if not keep_on_fail_flag:
+        keep_on_fail = _env_truthy("TRACETAPE_KEEP_ON_FAIL")
+    if not max_runs_flag:
+        env_mr = os.environ.get("TRACETAPE_MAX_RUNS")
+        if env_mr:
+            max_runs = int(env_mr)
+            if max_runs < 1:
+                raise SystemExit("tt: TRACETAPE_MAX_RUNS must be >= 1")
     return {
         "mode": mode,
         "store_dir": store_dir,
@@ -159,7 +192,33 @@ def _proxy_kwargs(opts: list[str]) -> dict:
         "port": port,
         "openai_upstream": openai_upstream,
         "anthropic_upstream": anthropic_upstream,
+        "keep_on_fail": keep_on_fail,
+        "max_runs": max_runs,
     }
+
+
+def _apply_run_retention(
+    *,
+    store: JsonlStore,
+    run_name: str,
+    effective_mode: str,
+    child_rc: int,
+    session_ok: bool,
+    keep_on_fail: bool,
+    max_runs: int | None,
+) -> None:
+    rd = store.run_dir(run_name)
+    exclude = frozenset({_safe_name(run_name)})
+
+    if keep_on_fail and effective_mode == "record":
+        success = child_rc == 0 and session_ok
+        if success and rd.exists():
+            shutil.rmtree(rd)
+        elif not success and rd.exists():
+            sys.stderr.write(f"tt: kept failed run at {rd.resolve()}\n")
+
+    if max_runs is not None:
+        prune_runs(store.root, max_runs, exclude=exclude)
 
 
 def _cmd_run(rest: list[str]) -> int:
@@ -197,13 +256,23 @@ def _cmd_run(rest: list[str]) -> int:
         env.setdefault("ANTHROPIC_API_KEY", "tt-replay")
 
     rc = 1
+    session_ok = True
     try:
         proc = subprocess.run(cmd, env=env)
         rc = proc.returncode
     finally:
         server.shutdown()
         session.finalize(outcome_ok=rc == 0)
-        session.finalize_replay_completeness()
+        session_ok = session.finalize_replay_completeness()
+        _apply_run_retention(
+            store=store,
+            run_name=name,
+            effective_mode=effective,
+            child_rc=rc,
+            session_ok=session_ok,
+            keep_on_fail=kw["keep_on_fail"],
+            max_runs=kw["max_runs"],
+        )
 
     if session.replay_miss:
         return rc if rc != 0 else 1
@@ -227,7 +296,33 @@ def _cmd_proxy(rest: list[str]) -> int:
         openai_upstream=kw["openai_upstream"],
         anthropic_upstream=kw["anthropic_upstream"],
     )
-    return serve_proxy(session, host=kw["host"], port=kw["port"])
+    rc = serve_proxy(session, host=kw["host"], port=kw["port"])
+    if kw["max_runs"] is not None:
+        prune_runs(store.root, kw["max_runs"], exclude=frozenset({_safe_name(name)}))
+    return rc
+
+
+def _cmd_gc(rest: list[str]) -> int:
+    keep: int | None = None
+    store_dir = ".tracetape"
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a == "--keep" and i + 1 < len(rest):
+            keep = int(rest[i + 1])
+            if keep < 1:
+                raise SystemExit("tt gc: --keep must be >= 1")
+            i += 2
+        elif a == "--dir" and i + 1 < len(rest):
+            store_dir = rest[i + 1]
+            i += 2
+        else:
+            i += 1
+    if keep is None:
+        raise SystemExit("tt gc: --keep N is required")
+    removed = prune_runs(store_dir, keep)
+    print(f"removed {removed} run(s)")
+    return 0
 
 
 def _split_name_cmd(rest: list[str]) -> tuple[str, str | None, list[str]]:

@@ -336,22 +336,42 @@ class JsonlStore:
         return rd
 
 
+def _span_counter_from_id(span_id: Any) -> tuple[str, int] | None:
+    """Parse ``s{n}`` (in-process VCR) or ``p{n}`` (``tt run`` proxy) span ids."""
+    if not isinstance(span_id, str) or len(span_id) < 2:
+        return None
+    prefix = span_id[0]
+    if prefix not in ("s", "p") or not span_id[1:].isdigit():
+        return None
+    return prefix, int(span_id[1:])
+
+
 def _events_checkpoint(path: Path) -> dict[str, int]:
-    """Return ``max_seq`` and ``max_span_counter`` already present in *path*."""
+    """Return seq/s/p high-water marks already present in *path*."""
     max_seq = 0
-    max_span = 0
+    max_s = 0
+    max_p = 0
     if not path.exists():
-        return {"max_seq": 0, "max_span_counter": 0}
+        return {"max_seq": 0, "max_s_span_counter": 0, "max_p_span_counter": 0}
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line:
             continue
         ev = json.loads(line)
         max_seq = max(max_seq, int(ev.get("seq") or 0))
-        sid = ev.get("span_id")
-        if isinstance(sid, str) and sid.startswith("s") and sid[1:].isdigit():
-            max_span = max(max_span, int(sid[1:]))
-    return {"max_seq": max_seq, "max_span_counter": max_span}
+        parsed = _span_counter_from_id(ev.get("span_id"))
+        if parsed is None:
+            continue
+        prefix, num = parsed
+        if prefix == "s":
+            max_s = max(max_s, num)
+        else:
+            max_p = max(max_p, num)
+    return {
+        "max_seq": max_seq,
+        "max_s_span_counter": max_s,
+        "max_p_span_counter": max_p,
+    }
 
 
 def _reconstruct_spans(path: Path, blobs: BlobStore) -> list[Span]:
@@ -397,3 +417,54 @@ def _reconstruct_spans(path: Path, blobs: BlobStore) -> list[Span]:
     finished.extend(started.values())
     finished.sort(key=lambda s: s.seq_start)
     return finished
+
+
+def events_highwater(events_path: Path) -> tuple[int, int, int]:
+    """Return ``(max_seq, max_s_span_num, max_p_span_num)`` from ``events.jsonl``."""
+    ckpt = _events_checkpoint(events_path)
+    return (
+        ckpt["max_seq"],
+        ckpt["max_s_span_counter"],
+        ckpt["max_p_span_counter"],
+    )
+
+
+def append_writer(store: JsonlStore, name: str) -> RunWriter:
+    """Open an existing run for append (does not delete prior events)."""
+    rd = store.run_dir(name)
+    if not (rd / "events.jsonl").exists():
+        raise FileNotFoundError(f"No TraceTape run named {name!r} under {store.root}")
+    manifest = json.loads((rd / "manifest.json").read_text(encoding="utf-8"))
+    return RunWriter(rd, manifest)
+
+
+def prune_runs(
+    root: str | Path,
+    keep: int,
+    *,
+    exclude: frozenset[str] | None = None,
+) -> int:
+    """Drop oldest run directories under ``root/runs/``, keeping at most *keep* newest.
+
+    Names in *exclude* (filesystem-safe run dir names) are never removed.
+    """
+    if keep < 1:
+        raise ValueError("keep must be >= 1")
+    exclude = exclude or frozenset()
+    base = Path(root) / "runs"
+    if not base.is_dir():
+        return 0
+    dirs = [p for p in base.iterdir() if p.is_dir()]
+    dirs.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    keep_names: set[str] = set(exclude)
+    for p in dirs:
+        if p.name in keep_names:
+            continue
+        if len(keep_names) < keep:
+            keep_names.add(p.name)
+    removed = 0
+    for p in dirs:
+        if p.name not in keep_names:
+            shutil.rmtree(p)
+            removed += 1
+    return removed
