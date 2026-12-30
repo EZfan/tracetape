@@ -1,0 +1,2 @@
+{"kind": "tool", "name": "search", "input": {"q": "x"}, "output": ["a"], "duration_ms": 2.0}
+{"kind": "tool", "name": "read", "input": {"path": "f.py"}, "output": "ok", "duration_ms": 1.5}

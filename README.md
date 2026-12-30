@@ -209,6 +209,15 @@ The algorithms (LCS, bootstrap) are decades old. The value is in the **narrow, c
 | v0.4.2 | correctness closure (deep fingerprint, render fix, MaxValue CI) (125 tests) |
 | **v0.5** | **counterfactual sensitivity diagnosis** (139 tests) |
 
+## Pytest (CI)
+
+```bash
+pip install -e ".[dev]"
+pytest --tracetape-run=ci --tracetape-mode=record --tracetape-store=.tracetape
+# per-test: @pytest.mark.tracetape(name="case", mode="replay")
+# fixture:  def test_agent(tracetape): ... with tracetape.run(): ...
+```
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Run `pip install -e ".[dev]"` then `pytest -q`.

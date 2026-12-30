@@ -1,0 +1,51 @@
+{
+  "schema_version": "ATIF-v1.8",
+  "session_id": "sess-demo",
+  "agent": {
+    "name": "demo-agent",
+    "version": "1.0.0",
+    "model_name": "gpt-demo"
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "source": "user",
+      "message": "Search for bugs"
+    },
+    {
+      "step_id": 2,
+      "source": "agent",
+      "message": "Searching.",
+      "tool_calls": [
+        {
+          "tool_call_id": "call-1",
+          "function_name": "search",
+          "arguments": {"q": "bug"}
+        }
+      ],
+      "observation": {
+        "results": [
+          {"source_call_id": "call-1", "content": ["hit-a"]}
+        ]
+      }
+    },
+    {
+      "step_id": 3,
+      "source": "agent",
+      "message": "Done.",
+      "tool_calls": [
+        {
+          "tool_call_id": "call-2",
+          "function_name": "search",
+          "arguments": {"q": "bug"}
+        }
+      ],
+      "observation": {
+        "results": [
+          {"source_call_id": "call-2", "content": ["hit-b-fixed"]}
+        ]
+      }
+    }
+  ],
+  "final_metrics": {"status": "success"}
+}

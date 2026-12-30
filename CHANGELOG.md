@@ -1,5 +1,35 @@
 # Changelog
 
+## v0.5.0 (2026-08-14)
+- **Counterfactual sensitivity diagnosis**: `diagnose/` package (candidate extraction
+  via `match_key` alignment, budgeted screening, top-K confirmation with paired
+  bootstrap CI), conservative report wording, artifact persistence under
+  `.tracetape/diagnoses/`.
+- Intervention alignment distinct from structural LCS diff alignment.
+- v0.4.2 correctness fixes bundled (render_text, deep fingerprint,
+  `ContractMismatchError`, MaxValue bootstrap p95 CI, recursive redaction).
+- 139 tests.
+
+## v0.4.2 (2026-08-14)
+- **Correctness closure**: `render_text` delta formatting, deep structural
+  fingerprint for contracts, `ContractMismatchError` with exit code 2,
+  MaxValue policy bootstrap p95 CI, recursive redaction through nested dicts.
+- `tt baseline` / `tt regress` CLI wired to `baseline.py`.
+- 125+ tests.
+
+## v0.4.1 (2026-08-13)
+- **Distributional regression hardening**: baseline immutability, contract
+  fingerprint mismatch detection, MinRate OR semantics (threshold vs relative
+  drop), paired bootstrap CI rendering, fail-fast validation, regression exit codes.
+- 15 dedicated hardening tests on top of v0.4.0.
+
+## v0.4.0 (2026-08-13)
+- **Distributional behavioral regression**: `BehaviorMetric` protocol,
+  `BehavioralContract`, `RegressionPolicy` (`MinRate`, `MaxValue`),
+  `create_baseline` / `regress` API.
+- Scoped invariants: `KeyPrecedenceInvariant`, `MaxConsecutiveInvariant`.
+- 105 tests.
+
 ## v0.3.1 (2026-08-13)
 - Public release.
 - CLI help updated (includes `experiment` and `check`).

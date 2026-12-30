@@ -37,9 +37,16 @@ usage:
   tt inspect    NAME                      show the span table for a run
   tt diff       A B [--outcome]           structural (+outcome) diff of two runs
   tt check      RUN [--invariants FILE]   check behavioral invariants
+  tt baseline   create|show ...           distributional baselines
+  tt regress    BASELINE ...              regression vs baseline (CI-friendly)
+  tt diagnose   FAIL --reference PASS     counterfactual sensitivity scan
+  tt import     NAME --from atif|jsonl P   import an external trajectory
   tt log        [--graph]                 list runs / show the run lineage tree
   tt list                                 list recorded runs
   tt --version
+
+Imported runs support inspect/diff/check/baseline/regress/diagnose. Strict offline
+replay requires a natively recorded cassette (match keys + redaction semantics).
 
 examples:
   tt record demo -- python agent.py
@@ -81,6 +88,10 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_baseline(rest)
     if cmd == "regress":
         return _cmd_regress(rest)
+    if cmd == "diagnose":
+        return _cmd_diagnose(rest)
+    if cmd == "import":
+        return _cmd_import(rest)
     sys.stderr.write(f"tt: unknown command {cmd!r}\n\n")
     sys.stdout.write(HELP)
     return 2
@@ -674,6 +685,140 @@ def _cmd_regress(rest: list[str]) -> int:
         print(render_text(report), end="")
 
     return exit_code(report, fail_on=fail_on)
+
+
+def _cmd_diagnose(rest: list[str]) -> int:
+    failure = None
+    reference = None
+    budget = 30
+    top_k = 3
+    fmt = "text"
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a == "--reference" and i + 1 < len(rest):
+            reference = rest[i + 1]
+            i += 2
+        elif a == "--budget" and i + 1 < len(rest):
+            budget = int(rest[i + 1])
+            i += 2
+        elif a == "--top-k" and i + 1 < len(rest):
+            top_k = int(rest[i + 1])
+            i += 2
+        elif a == "--format" and i + 1 < len(rest):
+            fmt = rest[i + 1]
+            i += 2
+        elif failure is None:
+            failure = a
+            i += 1
+        else:
+            i += 1
+    if not failure or not reference:
+        raise SystemExit("tt diagnose: usage tt diagnose FAIL --reference PASS")
+
+    from ..diagnose import render, run_diagnosis
+
+    store = JsonlStore(".tracetape")
+    try:
+        result = run_diagnosis(
+            store,
+            failure,
+            reference,
+            budget=budget,
+            top_k=top_k,
+        )
+    except FileNotFoundError as e:
+        sys.stderr.write(f"tt diagnose: {e}\n")
+        return 2
+
+    if fmt == "json":
+        import json as _json
+
+        print(
+            _json.dumps(
+                {
+                    "failure": result.failure_name,
+                    "reference": result.reference_name,
+                    "n_candidates": result.n_candidates,
+                    "n_selected": result.n_selected,
+                    "confirmed": [
+                        {
+                            "id": r.candidate.id,
+                            "tool": r.candidate.tool_name,
+                            "delta": r.delta,
+                            "ci": [r.ci_low, r.ci_high],
+                        }
+                        for r in result.confirmed
+                    ],
+                },
+                indent=2,
+            )
+        )
+    else:
+        print(render(result), end="")
+    return 0
+
+
+def _cmd_import(rest: list[str]) -> int:
+    name = None
+    src = None
+    path = None
+    store_root = ".tracetape"
+    force = False
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a == "--from" and i + 2 < len(rest):
+            src = rest[i + 1]
+            path = rest[i + 2]
+            i += 3
+        elif a == "--store" and i + 1 < len(rest):
+            store_root = rest[i + 1]
+            i += 2
+        elif a == "--force":
+            force = True
+            i += 1
+        elif name is None:
+            name = a
+            i += 1
+        else:
+            i += 1
+    if not name:
+        raise SystemExit("tt import: usage tt import NAME --from atif|jsonl PATH [--store DIR]")
+    if not src or not path:
+        raise SystemExit("tt import: --from atif|jsonl PATH is required")
+
+    from ..importers import import_atif, import_jsonl
+
+    try:
+        if src == "atif":
+            events, outcome, duration_ms, provenance = import_atif(path)
+        elif src == "jsonl":
+            events, outcome, duration_ms, provenance = import_jsonl(path)
+        else:
+            raise SystemExit(f"tt import: unknown format {src!r} (use atif or jsonl)")
+    except (OSError, ValueError) as e:
+        sys.stderr.write(f"tt import: {e}\n")
+        return 2
+
+    store = JsonlStore(store_root)
+    try:
+        rd = store.import_run(
+            name,
+            events=events,
+            provenance=provenance,
+            outcome=outcome,
+            duration_ms=duration_ms,
+            force=force,
+        )
+    except FileExistsError as e:
+        sys.stderr.write(f"tt import: {e} (use --force)\n")
+        return 2
+
+    n_spans = sum(1 for e in events if e.get("event") == "span.start")
+    print(f"imported {n_spans} span(s) -> {rd}")
+    print("  (analysis/diff/regression OK; strict replay needs native record)")
+    return 0
 
 
 if __name__ == "__main__":

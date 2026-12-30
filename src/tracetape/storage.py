@@ -284,6 +284,47 @@ class JsonlStore:
         spans = _reconstruct_spans(rd / "events.jsonl", BlobStore(rd / "blobs"))
         return Run(name=name, manifest=manifest, spans=spans)
 
+    def import_run(
+        self,
+        name: str,
+        *,
+        events: list[dict],
+        provenance: dict,
+        outcome: str = "unknown",
+        duration_ms: float = 0.0,
+        force: bool = False,
+    ) -> Path:
+        """Write a run from pre-built events (external import; not replay-safe unless native)."""
+        if self.exists(name) and not force:
+            raise FileExistsError(f"Run {name!r} already exists under {self.root}")
+        rd = self.run_dir(name)
+        if rd.exists():
+            shutil.rmtree(rd)
+        (rd / "blobs").mkdir(parents=True, exist_ok=True)
+        manifest = {
+            "schema_version": SCHEMA_VERSION,
+            "run_id": _ulid(),
+            "name": name,
+            "status": "completed",
+            "started_at": datetime.datetime.now(datetime.timezone.utc).astimezone().isoformat(),
+            "duration_ms": round(duration_ms, 3),
+            "command": [],
+            "runtime": {"python": platform.python_version(), "platform": platform.system()},
+            "git": None,
+            "tracetape": {"version": _pkg_version()},
+            "adapters": ["import"],
+            "outcome": {"status": outcome},
+            "imported": True,
+            "provenance": provenance,
+        }
+        writer = RunWriter(rd, manifest)
+        for ev in events:
+            if "schema_version" not in ev:
+                ev = {**ev, "schema_version": SCHEMA_VERSION}
+            writer.emit(ev)
+        writer.finalize(status="completed", outcome=outcome, duration_ms=duration_ms)
+        return rd
+
 
 def _reconstruct_spans(path: Path, blobs: BlobStore) -> list[Span]:
     """Merge span.start + span.end events back into Span objects.
