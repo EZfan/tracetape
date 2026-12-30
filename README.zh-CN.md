@@ -78,36 +78,9 @@ record → replay → diff → fork → experiment → check → baseline → re
 
 ## 工作原理
 
-```
-                     ┌─────────────────┐
-                     │    Agent 代码    │
-                     └────────┬────────┘
-                              │ 显式插桩
-              ┌───────────────┴───────────────┐
-        ┌─────▼──────┐                 ┌──────▼─────┐
-        │ @vcr.tool  │                 │ vcr.openai │  (httpx 传输层)
-        └─────┬──────┘                 └──────┬─────┘
-              └──────────────┬────────────────┘
-                             ▼
-                    ┌────────────────┐  脱敏 → 规范化 → match_key
-                    │  Span Runtime  │
-                    └───────┬────────┘
-                            ▼
-                    ┌────────────────┐  .tracetape/runs/<name>/
-                    │  Trace Store   │    manifest.json + events.jsonl + blobs/
-                    └───────┬────────┘
-              ┌─────────────┼──────────────┐
-              ▼             ▼              ▼
-        ┌──────────┐  ┌──────────┐  ┌───────────┐
-        │  回放     │  │  对比     │  │   分叉     │
-        │ (严格)    │  │ (LCS)    │  │ (混合)     │
-        └──────────┘  └──────────┘  └─────┬─────┘
-                                           ▼
-                                    ┌─────────────┐
-                                    │  实验 + 诊断  │  control/treatment
-                                    │              │  + bootstrap CI
-                                    └─────────────┘
-```
+<p align="center">
+  <img src="https://raw.githubusercontent.com/EZfan/tracetape/main/docs/assets/architecture.jpg" alt="TraceTape 架构图：零代码捕获、落盘脱敏、本地磁带库与离线引擎" width="100%">
+</p>
 
 ## 关键设计决策
 
