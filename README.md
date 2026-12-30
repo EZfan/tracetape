@@ -28,6 +28,7 @@ Agent behavior is **nondeterministic**. Debugging a run shouldn't require reprod
 pip install tracetape              # zero-dependency core
 pip install "tracetape[openai]"    # + OpenAI adapter (streaming; httpx + httpx2)
 pip install "tracetape[anthropic]" # + Anthropic adapter (messages.create + stream)
+pip install "tracetape[pydantic-ai]" # + Pydantic AI Agent tool record/replay
 ```
 
 ```bash
@@ -156,6 +157,27 @@ with vcr.run():
 ```
 
 Replay makes **zero** upstream calls — the API key isn't even used.
+
+### With Pydantic AI
+
+```python
+import asyncio
+from pydantic_ai import Agent
+from tracetape import VCR
+
+vcr = VCR("agent-run")
+cap = vcr.pydantic_ai(read_only_tools={"lookup_price"})
+
+agent = Agent("openai:gpt-4o", capabilities=[cap])
+
+async def main():
+    with vcr.run():
+        return await agent.run("buy a widget")
+
+asyncio.run(main())  # replay pass: same call, zero live tool execution
+```
+
+Replay serves every tool from the cassette — read-only and side-effect tools alike run offline.
 
 ### With the Anthropic SDK
 

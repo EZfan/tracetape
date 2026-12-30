@@ -25,6 +25,7 @@ dependencies = []
 # OpenAI 1.x/2.x use `httpx`; 3.x uses `httpx2` (pulled in by openai>=3).
 openai = ["openai>=1.40", "httpx>=0.27"]
 anthropic = ["anthropic>=0.40", "httpx>=0.27"]
+pydantic-ai = ["pydantic-ai-slim>=1.0"]
 dev = [
     "pytest>=7",
     "pytest-asyncio>=0.23",
