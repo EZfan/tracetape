@@ -239,7 +239,9 @@ class ProxySession:
 
         if self.mode == "replay":
             return self._replay_exchange(op, red_input, mk)
-        return self._record_exchange(method, path, query, headers, body, provider, op, red_input, mk)
+        return self._record_exchange(
+            method, path, query, headers, body, provider, op, red_input, mk
+        )
 
     def _replay_exchange(
         self, op: str, red_input: Any, mk: str
@@ -286,9 +288,7 @@ class ProxySession:
         self._emit_start(span_id, op, red_input, mk)
         t0 = time.perf_counter()
 
-        upstream_base = (
-            self.anthropic_upstream if provider == "anthropic" else self.openai_upstream
-        )
+        upstream_base = self.anthropic_upstream if provider == "anthropic" else self.openai_upstream
         url = upstream_base + path
         if query:
             url = f"{url}?{query}"
@@ -308,7 +308,9 @@ class ProxySession:
             raise
 
         self.upstream_calls += 1
-        streaming = wants_stream or "text/event-stream" in resp_headers.get("content-type", "").lower()
+        streaming = (
+            wants_stream or "text/event-stream" in resp_headers.get("content-type", "").lower()
+        )
         if streaming and wants_stream:
             stored = stored_sse_response(
                 type("_R", (), {"status_code": status, "headers": resp_headers})(),
@@ -352,9 +354,7 @@ class ProxySession:
         duration_ms = (time.time_ns() - self.started_ns) / 1e6
         outcome = Outcome.PASS if outcome_ok and not self.replay_miss else Outcome.FAIL
         status = RunStatus.COMPLETED if outcome_ok and not self.replay_miss else RunStatus.FAILED
-        self.writer.finalize(
-            status=status.value, outcome=outcome.value, duration_ms=duration_ms
-        )
+        self.writer.finalize(status=status.value, outcome=outcome.value, duration_ms=duration_ms)
 
     def finalize_replay_completeness(self) -> bool:
         """True if replay consumed every recorded span."""

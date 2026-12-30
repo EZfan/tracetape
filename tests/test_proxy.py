@@ -41,10 +41,7 @@ def _make_upstream(state: _UpstreamState, *, sse_path: str | None = None):
                 state.count += 1
                 state.last_path = self.path
             if sse_path and self.path.rstrip("/").endswith(sse_path.rstrip("/")):
-                body = (
-                    b"data: {\"x\":1}\n\n"
-                    b"data: {\"x\":2}\n\n"
-                )
+                body = b'data: {"x":1}\n\ndata: {"x":2}\n\n'
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Content-Length", str(len(body)))
@@ -192,9 +189,11 @@ def test_sse_record_and_replay_byte_identical(tmp_path: Path):
         tmp_path,
     )
     assert r1.returncode == 0, r1.stderr
-    run = __import__("tracetape.storage", fromlist=["JsonlStore"]).JsonlStore(
-        tmp_path / ".tracetape"
-    ).load("sse")
+    run = (
+        __import__("tracetape.storage", fromlist=["JsonlStore"])
+        .JsonlStore(tmp_path / ".tracetape")
+        .load("sse")
+    )
     assert "$sse_base64" in run.spans[0].output["body"]
 
     upstream.shutdown()
