@@ -131,6 +131,18 @@ def _env_truthy(key: str) -> bool:
     return v is not None and v.strip().lower() in ("1", "true", "yes", "on")
 
 
+def _upstream_from_env(env_key: str, default: str) -> str:
+    """Inherit *env_key* when set, unless it points at an active TraceTape proxy."""
+    raw = os.environ.get(env_key)
+    if not raw or not str(raw).strip():
+        return default
+    url = str(raw).strip().rstrip("/")
+    proxy = (os.environ.get("TRACETAPE_PROXY_URL") or "").strip().rstrip("/")
+    if proxy and (url == proxy or url == f"{proxy}/v1" or url.startswith(f"{proxy}/")):
+        return default
+    return url
+
+
 def _proxy_kwargs(opts: list[str]) -> dict:
     mode = "auto"
     store_dir = ".tracetape"
@@ -142,6 +154,8 @@ def _proxy_kwargs(opts: list[str]) -> dict:
     max_runs: int | None = None
     keep_on_fail_flag = False
     max_runs_flag = False
+    openai_upstream_flag = False
+    anthropic_upstream_flag = False
     i = 0
     while i < len(opts):
         a = opts[i]
@@ -159,9 +173,11 @@ def _proxy_kwargs(opts: list[str]) -> dict:
             i += 2
         elif a == "--openai-upstream" and i + 1 < len(opts):
             openai_upstream = opts[i + 1]
+            openai_upstream_flag = True
             i += 2
         elif a == "--anthropic-upstream" and i + 1 < len(opts):
             anthropic_upstream = opts[i + 1]
+            anthropic_upstream_flag = True
             i += 2
         elif a == "--keep-on-fail":
             keep_on_fail = True
@@ -175,6 +191,10 @@ def _proxy_kwargs(opts: list[str]) -> dict:
             i += 2
         else:
             i += 1
+    if not openai_upstream_flag:
+        openai_upstream = _upstream_from_env("OPENAI_BASE_URL", "https://api.openai.com")
+    if not anthropic_upstream_flag:
+        anthropic_upstream = _upstream_from_env("ANTHROPIC_BASE_URL", "https://api.anthropic.com")
     if mode not in ("auto", "record", "replay"):
         raise SystemExit(f"tt: invalid --mode {mode!r} (use auto, record, or replay)")
     if not keep_on_fail_flag:

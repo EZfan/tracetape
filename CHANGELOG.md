@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.6.2] — 2026-12-30
+
+- **Cloud-API proxy fixes** (PR #7): smart upstream URL joining (no `/v1/v1/...` when bases
+  end in `/v1`); inherit `OPENAI_BASE_URL` / `ANTHROPIC_BASE_URL` as upstream defaults when
+  CLI flags are omitted; forward live requests with real query strings (redact only in stored
+  metadata); force `Accept-Encoding: identity` and decompress gzip upstream responses for
+  readable cassettes; redact response headers and non-SSE bodies in `events.jsonl` while
+  preserving numeric `usage` / `total_tokens`.
+
 ## [0.6.1] — 2026-12-30
 
 - **Real pydantic-ai + `tt run` E2E** (PR #6): `examples/pydantic_ai_agent.py` runs a real
