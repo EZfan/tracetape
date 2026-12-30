@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### v0.6.0 (in progress)
+
+- **OpenAI streaming**: `stream=True` for Chat Completions and Responses API — record
+  raw SSE and replay offline so SDK stream iterators work with zero upstream calls.
+- **OpenAI 3.x**: `openai>=3` / `httpx2` transport support alongside `openai` 1.x/2.x
+  (`httpx`).
+- **Anthropic adapter**: `vcr.anthropic(client)` for sync/async `messages.create`,
+  including streaming SSE record/replay (`tracetape[anthropic]` extra).
+- PR1 follow-ups: remove dead JSONL importer branch, document `tt import` in README.
+
 ## v0.5.0 (2026-08-14)
 - **Counterfactual sensitivity diagnosis**: `diagnose/` package (candidate extraction
   via `match_key` alignment, budgeted screening, top-K confirmation with paired

@@ -48,8 +48,6 @@ def jsonl_to_events(lines: list[str]) -> tuple[list[dict], str, float]:
     seq = 0
     duration_ms = 0.0
     outcome = "unknown"
-    pending: dict[str, dict] = {}
-
     for line in lines:
         line = line.strip()
         if not line:
@@ -79,17 +77,6 @@ def jsonl_to_events(lines: list[str]) -> tuple[list[dict], str, float]:
             if isinstance(dur, (int, float)):
                 duration_ms += float(dur)
             continue
-
-        if ev == "span.start":
-            pending[record["span_id"]] = record
-        elif ev == "span.end" and record.get("span_id") in pending:
-            sid = record.get("span_id")
-            start = pending.pop(sid, None)
-            if start:
-                events.extend([start, record])
-                dur = record.get("duration_ms")
-                if isinstance(dur, (int, float)):
-                    duration_ms += float(dur)
 
     if outcome == "unknown" and events:
         outcome = "pass"

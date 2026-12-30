@@ -26,7 +26,8 @@ Agent behavior is **nondeterministic**. Debugging a run shouldn't require reprod
 
 ```bash
 pip install tracetape              # zero-dependency core
-pip install "tracetape[openai]"    # + OpenAI adapter
+pip install "tracetape[openai]"    # + OpenAI adapter (streaming; httpx + httpx2)
+pip install "tracetape[anthropic]" # + Anthropic adapter (messages.create + stream)
 ```
 
 ```bash
@@ -55,6 +56,7 @@ tt baseline   create NAME ...       # freeze a distribution baseline
 tt regress    BASELINE ...          # distributional regression detection
 tt log        [--graph]             # run lineage tree
 tt list                              # list all runs
+tt import     PATH [--name NAME]     # import external JSONL / ATIF trajectory
 tt diagnose   FAIL --reference PASS # counterfactual sensitivity scan
 ```
 </details>
@@ -113,7 +115,8 @@ Each primitive is a thin, composable layer. You can use any subset.
 ## Key Design Decisions
 
 - **Zero-dependency core.** The library runtime has no third-party dependencies. `openai` is an optional extra.
-- **Explicit instrumentation, no monkeypatching.** `@vcr.tool` and `vcr.openai(client)` — you opt in.
+- **Explicit instrumentation, no monkeypatching.** `@vcr.tool`, `vcr.openai(client)`, and
+  `vcr.anthropic(client)` — you opt in. LLM adapters record `stream=True` SSE for offline replay.
 - **File-first.** JSONL event log + content-addressed blobs. No database, no server. Git-diff friendly.
 - **Strict replay.** Any divergence raises `ReplayMismatch` with a rendered expected-vs-actual diagnostic. No fuzzy matching.
 - **Isolated forks.** `tt fork` restores the workspace state into a **temp directory** — your real checkout is never touched.
@@ -143,13 +146,28 @@ from openai import OpenAI
 from tracetape import VCR
 
 vcr = VCR("llm-demo")
-client = vcr.openai(OpenAI())  # intercepts at the httpx transport layer
+client = vcr.openai(OpenAI())  # intercepts at the HTTP transport layer (httpx / httpx2)
 
 with vcr.run():
     r = client.chat.completions.create(model="gpt-4o", messages=[...])
+    stream = client.chat.completions.create(model="gpt-4o", messages=[...], stream=True)
+    for chunk in stream:
+        ...
 ```
 
 Replay makes **zero** upstream calls — the API key isn't even used.
+
+### With the Anthropic SDK
+
+```python
+from anthropic import Anthropic
+from tracetape import VCR
+
+vcr = VCR("claude-demo")
+client = vcr.anthropic(Anthropic())
+with vcr.run():
+    msg = client.messages.create(model="claude-sonnet-4-20250514", max_tokens=256, messages=[...])
+```
 
 ## Project Layout
 

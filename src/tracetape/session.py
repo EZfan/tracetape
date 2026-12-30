@@ -493,3 +493,8 @@ class VCR:
         from .adapters.openai import wrap_openai
 
         return wrap_openai(self, client)
+
+    def anthropic(self, client):
+        from .adapters.anthropic import wrap_anthropic
+
+        return wrap_anthropic(self, client)
