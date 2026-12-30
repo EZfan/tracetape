@@ -166,20 +166,43 @@ class ProxySession:
         self.started_ns = time.time_ns()
         self._lock = threading.Lock()
 
-        if mode == "record":
-            self.writer = store.create(run_name)
-            self.writer.add_adapter("proxy")
-        else:
+        if mode != "record":
             run = store.load(run_name)
-            self.replay = ReplayEngine(run.spans)
+            llm_spans = [s for s in run.spans if s.kind == Kind.LLM]
+            self.replay = ReplayEngine(llm_spans)
 
-    def _next_seq(self) -> int:
-        self.seq += 1
-        return self.seq
+    def _ensure_writer(self) -> None:
+        if self.writer is not None or self.mode != "record":
+            return
+        if self.store.exists(self.run_name):
+            from ..storage import append_writer, events_highwater
+
+            self.writer = append_writer(self.store, self.run_name)
+            self.seq, self._span_counter = events_highwater(self.writer.events_path)
+            adapters = self.writer.manifest.setdefault("adapters", [])
+            if "proxy" not in adapters:
+                adapters.append("proxy")
+        else:
+            self.writer = self.store.create(self.run_name)
+            self.writer.add_adapter("proxy")
 
     def _new_span_id(self) -> str:
+        if self.writer is not None:
+            from ..storage import events_highwater
+
+            _, max_span = events_highwater(self.writer.events_path)
+            self._span_counter = max(self._span_counter, max_span)
         self._span_counter += 1
         return f"s{self._span_counter}"
+
+    def _next_seq(self) -> int:
+        if self.writer is not None:
+            from ..storage import events_highwater
+
+            max_seq, _ = events_highwater(self.writer.events_path)
+            self.seq = max(self.seq, max_seq)
+        self.seq += 1
+        return self.seq
 
     def _emit_start(self, span_id: str, name: str, red_input: Any, mk: str) -> None:
         assert self.writer is not None
@@ -283,6 +306,7 @@ class ProxySession:
         red_input: Any,
         mk: str,
     ) -> tuple[int, dict[str, str], bytes]:
+        self._ensure_writer()
         assert self.writer is not None
         span_id = self._new_span_id()
         self._emit_start(span_id, op, red_input, mk)
