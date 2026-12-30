@@ -178,7 +178,7 @@ class ProxySession:
             from ..storage import append_writer, events_highwater
 
             self.writer = append_writer(self.store, self.run_name)
-            self.seq, self._span_counter = events_highwater(self.writer.events_path)
+            self.seq, _, self._span_counter = events_highwater(self.writer.events_path)
             adapters = self.writer.manifest.setdefault("adapters", [])
             if "proxy" not in adapters:
                 adapters.append("proxy")
@@ -190,16 +190,16 @@ class ProxySession:
         if self.writer is not None:
             from ..storage import events_highwater
 
-            _, max_span = events_highwater(self.writer.events_path)
-            self._span_counter = max(self._span_counter, max_span)
+            _, _, max_p = events_highwater(self.writer.events_path)
+            self._span_counter = max(self._span_counter, max_p)
         self._span_counter += 1
-        return f"s{self._span_counter}"
+        return f"p{self._span_counter}"
 
     def _next_seq(self) -> int:
         if self.writer is not None:
             from ..storage import events_highwater
 
-            max_seq, _ = events_highwater(self.writer.events_path)
+            max_seq, _, _ = events_highwater(self.writer.events_path)
             self.seq = max(self.seq, max_seq)
         self.seq += 1
         return self.seq

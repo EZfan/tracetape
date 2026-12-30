@@ -40,6 +40,16 @@ def _env(key: str) -> str | None:
     return v if v else None
 
 
+def _proxy_child() -> bool:
+    return bool(_env("TRACETAPE_PROXY_URL"))
+
+
+def _replay_spans(spans: list[Span]) -> list[Span]:
+    if _proxy_child():
+        return [s for s in spans if s.kind == Kind.TOOL]
+    return spans
+
+
 @dataclass
 class Decision:
     """Per-call routing decision returned by :meth:`Runtime.decision`.
@@ -111,9 +121,9 @@ class Runtime:
             return
         from .storage import events_highwater
 
-        max_seq, max_span = events_highwater(self.writer.events_path)
+        max_seq, max_s, _ = events_highwater(self.writer.events_path)
         self.seq = max(self.seq, max_seq)
-        self._span_counter = max(self._span_counter, max_span)
+        self._span_counter = max(self._span_counter, max_s)
 
     def next_seq(self) -> int:
         self._sync_from_log()
@@ -301,18 +311,20 @@ class _RunContext:
         effective = _resolve_effective(vcr.mode, vcr.store, vcr.name)
         rt = Runtime(vcr, effective)
         if effective == Mode.RECORD:
-            rt.writer = vcr.store.create(vcr.name)
-            if vcr.workspace:
+            if _proxy_child() and vcr.store.exists(vcr.name):
+                rt.writer, ckpt = vcr.store.attach(vcr.name)
+                rt.seq = ckpt["max_seq"]
+                rt._span_counter = ckpt["max_s_span_counter"]
+            else:
+                rt.writer = vcr.store.create(vcr.name)
+            if vcr.workspace and not _proxy_child():
                 from .state import WorkspaceBackend
 
                 rt.workspace_backend = WorkspaceBackend(vcr.workspace, rt.writer.blobs)
                 rt.writer.manifest["state_initial"] = rt.workspace_backend.capture()
         else:
             run = vcr.store.load(vcr.name)
-            spans = run.spans
-            if _env("TRACETAPE_PROXY_URL"):
-                spans = [s for s in spans if s.kind == Kind.TOOL]
-            rt.replay = ReplayEngine(spans)
+            rt.replay = ReplayEngine(_replay_spans(run.spans))
         rt._token = _ctx.current.set(rt)
         self.runtime = rt
         return rt
@@ -359,7 +371,12 @@ class _RunContext:
         outcome = Outcome.PASS if block_ok else Outcome.FAIL
         status = RunStatus.COMPLETED if block_ok else RunStatus.FAILED
         if rt.writer is not None:
-            rt.writer.finalize(status=status.value, outcome=outcome.value, duration_ms=duration_ms)
+            if _proxy_child():
+                rt.writer.close()
+            else:
+                rt.writer.finalize(
+                    status=status.value, outcome=outcome.value, duration_ms=duration_ms
+                )
 
         # Completeness invariants on a clean block:
         #   replay: every recorded span must have been consumed

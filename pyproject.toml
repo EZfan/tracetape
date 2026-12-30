@@ -21,6 +21,11 @@ classifiers = [
 # `openai` is an optional extra so the LLM adapter can stay isolated.
 dependencies = []
 
+[project.urls]
+Homepage = "https://github.com/EZfan/tracetape"
+Repository = "https://github.com/EZfan/tracetape"
+Issues = "https://github.com/EZfan/tracetape/issues"
+
 [project.optional-dependencies]
 # OpenAI 1.x/2.x use `httpx`; 3.x uses `httpx2` (pulled in by openai>=3).
 openai = ["openai>=1.40", "httpx>=0.27"]

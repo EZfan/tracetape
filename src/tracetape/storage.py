@@ -276,6 +276,16 @@ class JsonlStore:
         )
         return RunWriter(rd, manifest)
 
+    def attach(self, name: str) -> tuple[RunWriter, dict[str, int]]:
+        """Append to an existing run (``tt run`` proxy + in-process ``VCR`` tools)."""
+        rd = self.run_dir(name)
+        events_path = rd / "events.jsonl"
+        if not events_path.exists():
+            raise FileNotFoundError(f"No TraceTape run named {name!r} under {self.root}")
+        manifest = json.loads((rd / "manifest.json").read_text(encoding="utf-8"))
+        checkpoint = _events_checkpoint(events_path)
+        return RunWriter(rd, manifest), checkpoint
+
     def load(self, name: str) -> Run:
         rd = self.run_dir(name)
         if not (rd / "events.jsonl").exists():
@@ -326,6 +336,44 @@ class JsonlStore:
         return rd
 
 
+def _span_counter_from_id(span_id: Any) -> tuple[str, int] | None:
+    """Parse ``s{n}`` (in-process VCR) or ``p{n}`` (``tt run`` proxy) span ids."""
+    if not isinstance(span_id, str) or len(span_id) < 2:
+        return None
+    prefix = span_id[0]
+    if prefix not in ("s", "p") or not span_id[1:].isdigit():
+        return None
+    return prefix, int(span_id[1:])
+
+
+def _events_checkpoint(path: Path) -> dict[str, int]:
+    """Return seq/s/p high-water marks already present in *path*."""
+    max_seq = 0
+    max_s = 0
+    max_p = 0
+    if not path.exists():
+        return {"max_seq": 0, "max_s_span_counter": 0, "max_p_span_counter": 0}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        ev = json.loads(line)
+        max_seq = max(max_seq, int(ev.get("seq") or 0))
+        parsed = _span_counter_from_id(ev.get("span_id"))
+        if parsed is None:
+            continue
+        prefix, num = parsed
+        if prefix == "s":
+            max_s = max(max_s, num)
+        else:
+            max_p = max(max_p, num)
+    return {
+        "max_seq": max_seq,
+        "max_s_span_counter": max_s,
+        "max_p_span_counter": max_p,
+    }
+
+
 def _reconstruct_spans(path: Path, blobs: BlobStore) -> list[Span]:
     """Merge span.start + span.end events back into Span objects.
 
@@ -371,27 +419,14 @@ def _reconstruct_spans(path: Path, blobs: BlobStore) -> list[Span]:
     return finished
 
 
-def events_highwater(events_path: Path) -> tuple[int, int]:
-    """Return ``(max_seq, max_span_num)`` from an existing ``events.jsonl`` log."""
-    max_seq = 0
-    max_span = 0
-    if not events_path.exists():
-        return max_seq, max_span
-    for line in events_path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            ev = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        seq = ev.get("seq")
-        if isinstance(seq, int) and seq > max_seq:
-            max_seq = seq
-        sid = ev.get("span_id")
-        if isinstance(sid, str) and sid.startswith("s") and sid[1:].isdigit():
-            max_span = max(max_span, int(sid[1:]))
-    return max_seq, max_span
+def events_highwater(events_path: Path) -> tuple[int, int, int]:
+    """Return ``(max_seq, max_s_span_num, max_p_span_num)`` from ``events.jsonl``."""
+    ckpt = _events_checkpoint(events_path)
+    return (
+        ckpt["max_seq"],
+        ckpt["max_s_span_counter"],
+        ckpt["max_p_span_counter"],
+    )
 
 
 def append_writer(store: JsonlStore, name: str) -> RunWriter:
