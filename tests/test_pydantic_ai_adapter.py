@@ -106,7 +106,9 @@ async def test_on_blocked_error(store_root):
     call = ToolCallPart("write_db", {"key": "x"})
     with v.run():
         with pytest.raises(SideEffectBlockedError):
-            await cap.wrap_tool_execute(None, call=call, tool_def=None, args={"key": "x"}, handler=handler)
+            await cap.wrap_tool_execute(
+                None, call=call, tool_def=None, args={"key": "x"}, handler=handler
+            )
 
     span = [s for s in v.store.load("pai-err").spans if s.name == "write_db"][0]
     assert span.error is not None

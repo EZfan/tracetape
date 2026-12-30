@@ -26,7 +26,7 @@ except ImportError:  # pragma: no cover - exercised via ImportError tests / skip
 
 
 _PAI_INSTALL_MSG = (
-    'pydantic-ai is required for TraceTape Pydantic AI support. '
+    "pydantic-ai is required for TraceTape Pydantic AI support. "
     'Install with: pip install "tracetape[pydantic-ai]"'
 )
 
@@ -51,9 +51,7 @@ def _normalize_read_only(read_only_tools: Iterable[str] | None) -> frozenset[str
     return frozenset(read_only_tools)
 
 
-def _tool_input(
-    args: dict[str, Any], *, read_only: bool, blocked: bool
-) -> dict[str, Any]:
+def _tool_input(args: dict[str, Any], *, read_only: bool, blocked: bool) -> dict[str, Any]:
     return {"args": args, "blocked": blocked, "read_only": read_only}
 
 

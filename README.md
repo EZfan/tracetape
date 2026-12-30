@@ -170,9 +170,11 @@ cap = vcr.pydantic_ai(read_only_tools={"lookup_price"})
 
 agent = Agent("openai:gpt-4o", capabilities=[cap])
 
+
 async def main():
     with vcr.run():
         return await agent.run("buy a widget")
+
 
 asyncio.run(main())  # replay pass: same call, zero live tool execution
 ```
