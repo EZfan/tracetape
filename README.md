@@ -101,36 +101,9 @@ Each primitive is a thin, composable layer. You can use any subset.
 
 ## How It Works
 
-```
-                     ┌─────────────────┐
-                     │   Agent Code    │
-                     └────────┬────────┘
-                              │ explicit instrumentation
-              ┌───────────────┴───────────────┐
-        ┌─────▼──────┐                 ┌──────▼─────┐
-        │ @vcr.tool  │                 │ vcr.openai │  (httpx transport)
-        └─────┬──────┘                 └──────┬─────┘
-              └──────────────┬────────────────┘
-                             ▼
-                    ┌────────────────┐  redact → canonical → match_key
-                    │ Span Runtime   │
-                    └───────┬────────┘
-                            ▼
-                    ┌────────────────┐  .tracetape/runs/<name>/
-                    │ Trace Store    │    manifest.json + events.jsonl + blobs/
-                    └───────┬────────┘
-              ┌─────────────┼──────────────┐
-              ▼             ▼              ▼
-        ┌──────────┐  ┌──────────┐  ┌───────────┐
-        │  Replay  │  │   Diff   │  │   Fork    │
-        │ (strict) │  │ (LCS)    │  │ (hybrid)  │
-        └──────────┘  └──────────┘  └─────┬─────┘
-                                           ▼
-                                    ┌─────────────┐
-                                    │ Experiment  │  control/treatment
-                                    │ + Diagnose  │  + bootstrap CI
-                                    └─────────────┘
-```
+<p align="center">
+  <img src="https://raw.githubusercontent.com/EZfan/tracetape/main/docs/assets/architecture.jpg" alt="TraceTape Architecture: Capture, Sanitize, Trace Store, and Offline Engine" width="100%">
+</p>
 
 ## Key Design Decisions
 
