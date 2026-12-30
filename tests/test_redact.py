@@ -81,3 +81,29 @@ def test_credential_token_keys_still_redacted():
 
 def test_bare_token_key_redacted():
     assert Redactor().redact({"token": "credential"}) == {"token": "<redacted>"}
+
+
+def test_token_count_numeric_usage_preserved():
+    r = Redactor()
+    body = {"max_tokens": 1024, "usage": {"prompt_tokens": 10, "completion_tokens": 20}}
+    assert r.redact(body) == body
+
+
+def test_max_tokens_string_secret_redacted():
+    out = Redactor().redact({"max_tokens": "sk-proj-1234567890abcdef"})
+    assert out["max_tokens"] == "<redacted>"
+
+
+def test_string_embedded_secrets_redacted_preserve_prose():
+    msg = "use Bearer eyJhbGciOiJIUzI1NiJ9 and sk-ant-api03-abcdef1234567890"
+    out = Redactor().redact({"messages": [{"content": msg}]})
+    content = out["messages"][0]["content"]
+    assert content == "use <redacted> and <redacted>"
+    assert "eyJhbGciOiJIUzI1NiJ9" not in content
+    assert "sk-ant-api03" not in content
+
+
+def test_prose_token_words_untouched():
+    text = "the word token and max_tokens are normal text"
+    out = Redactor().redact({"messages": [{"content": text}]})
+    assert out["messages"][0]["content"] == text
