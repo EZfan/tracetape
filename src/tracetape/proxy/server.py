@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import gzip
 import json
 import signal
 import threading
@@ -95,6 +96,40 @@ def _parse_body(raw: bytes) -> Any:
 
 def _strip_hop_headers(headers: dict[str, str]) -> dict[str, str]:
     return {k: v for k, v in headers.items() if k.lower() not in HOP_BY_HOP}
+
+
+def _forward_headers(client_headers: dict[str, str]) -> dict[str, str]:
+    fwd = _strip_hop_headers(client_headers)
+    fwd = {k: v for k, v in fwd.items() if k.lower() != "accept-encoding"}
+    fwd["Accept-Encoding"] = "identity"
+    return fwd
+
+
+def _decompress_gzip_if_needed(
+    raw: bytes, resp_headers: dict[str, str]
+) -> tuple[bytes, dict[str, str]]:
+    enc = next(
+        (v.lower() for k, v in resp_headers.items() if k.lower() == "content-encoding"),
+        "",
+    )
+    if enc != "gzip":
+        return raw, resp_headers
+    try:
+        raw = gzip.decompress(raw)
+    except OSError:
+        return raw, resp_headers
+    return raw, {k: v for k, v in resp_headers.items() if k.lower() != "content-encoding"}
+
+
+def _join_upstream_url(base: str, path: str) -> str:
+    """Join upstream base and request path without duplicating ``/v1``."""
+    base = base.rstrip("/")
+    if base.endswith("/v1"):
+        if path == "/v1":
+            path = ""
+        elif path.startswith("/v1/"):
+            path = path[3:]
+    return base + path
 
 
 def _redact_query(url: str) -> str:
@@ -246,6 +281,16 @@ class ProxySession:
     def _match_key(self, name: str, red_input: Any) -> str:
         return match_key(Kind.LLM.value, name, red_input, drop_keys=MATCH_DROP_KEYS)
 
+    def _redact_stored_response(self, stored: dict, *, streaming: bool) -> dict:
+        out = dict(stored)
+        headers = out.get("headers")
+        if isinstance(headers, dict):
+            out["headers"] = self.redactor.redact(headers)
+        if not streaming:
+            if "body" in out:
+                out["body"] = self.redactor.redact(out["body"])
+        return out
+
     def handle_exchange(
         self,
         method: str,
@@ -313,18 +358,16 @@ class ProxySession:
         t0 = time.perf_counter()
 
         upstream_base = self.anthropic_upstream if provider == "anthropic" else self.openai_upstream
-        url = upstream_base + path
+        live_url = _join_upstream_url(upstream_base, path)
         if query:
-            url = f"{url}?{query}"
-        url = _redact_query(url)
+            live_url = f"{live_url}?{query}"
 
-        fwd_headers = _strip_hop_headers(headers)
-        fwd_headers.setdefault("Accept-Encoding", "identity")
+        fwd_headers = _forward_headers(headers)
 
         wants_stream = bool(isinstance(red_input, dict) and red_input.get("stream"))
         try:
             status, resp_headers, raw = self._forward(
-                method, url, fwd_headers, body, streaming=wants_stream
+                method, live_url, fwd_headers, body, streaming=wants_stream
             )
         except Exception as e:
             err = {"type": f"{type(e).__module__}.{type(e).__qualname__}", "message": str(e)}
@@ -343,7 +386,8 @@ class ProxySession:
         else:
             stored = _capture_response(status, resp_headers, raw, streaming=streaming)
 
-        self._emit_end(span_id, stored, duration_ms=(time.perf_counter() - t0) * 1000)
+        stored_recorded = self._redact_stored_response(stored, streaming=streaming)
+        self._emit_end(span_id, stored_recorded, duration_ms=(time.perf_counter() - t0) * 1000)
         out_headers = _strip_hop_headers(resp_headers)
         if streaming:
             out_headers.setdefault("Content-Type", "text/event-stream")
@@ -370,6 +414,7 @@ class ProxySession:
             status = e.code
             resp_headers = {k: v for k, v in (e.headers.items() if e.headers else [])}
             raw = e.read()
+        raw, resp_headers = _decompress_gzip_if_needed(raw, resp_headers)
         return status, resp_headers, raw
 
     def finalize(self, *, outcome_ok: bool) -> None:

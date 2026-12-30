@@ -353,6 +353,10 @@ def test_wheel_metadata_zero_runtime_deps():
     import tempfile
     import zipfile
 
+    import tracetape
+
+    ver = tracetape.__version__
+
     try:
         from build.__main__ import main as build_main
     except ImportError:
@@ -361,8 +365,8 @@ def test_wheel_metadata_zero_runtime_deps():
     with tempfile.TemporaryDirectory() as td:
         td_path = Path(td)
         build_main(["--outdir", str(td_path), str(ROOT)])
-        wheels = list(td_path.glob("tracetape-0.6.1*.whl"))
-        sdists = list(td_path.glob("tracetape-0.6.1*.tar.gz"))
+        wheels = list(td_path.glob(f"tracetape-{ver}*.whl"))
+        sdists = list(td_path.glob(f"tracetape-{ver}*.tar.gz"))
         assert wheels and sdists, list(td_path.iterdir())
         proc = subprocess.run(
             [sys.executable, "-m", "twine", "check", *(str(p) for p in wheels + sdists)],
@@ -372,7 +376,7 @@ def test_wheel_metadata_zero_runtime_deps():
         assert proc.returncode == 0, proc.stderr + proc.stdout
 
         with zipfile.ZipFile(wheels[0]) as zf:
-            meta = zf.read("tracetape-0.6.1.dist-info/METADATA").decode()
+            meta = zf.read(f"tracetape-{ver}.dist-info/METADATA").decode()
         for line in meta.splitlines():
             if line.startswith("Requires-Dist:"):
                 assert "; extra ==" in line, line
