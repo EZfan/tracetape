@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.6.0] — 2025-12-30
+## [0.6.0] — 2026-12-30
 
 - **Pytest plugin & import** (PR #1): `pytest --tracetape`, external JSONL/ATIF
   `tt import`, `tt diagnose` counterfactual sensitivity scan, hygiene fixes.
