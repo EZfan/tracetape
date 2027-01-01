@@ -78,6 +78,108 @@ def test_reordered_same_multiset_aligns_less():
     assert ops.count(Op.DELETE) == 1
 
 
+def _search(query: str, output: str = "ok") -> Span:
+    return _sp("tool", "search", input={"query": query}, output=output)
+
+
+def _align_inputs(steps):
+    return [
+        (
+            s.op,
+            s.a.input if s.a else None,
+            s.b.input if s.b else None,
+        )
+        for s in steps
+    ]
+
+
+def test_lcs_tiebreak_trailing_append_packetbae():
+    """@packetbae: append must not surface as INSERT at step 0 with spurious input diffs."""
+    a = [_search("A"), _search("B")]
+    b = [_search("A"), _search("B"), _search("C")]
+    steps = align(a, b)
+    assert [s.op for s in steps] == [Op.MATCH, Op.MATCH, Op.INSERT]
+    assert _align_inputs(steps) == [
+        (Op.MATCH, {"query": "A"}, {"query": "A"}),
+        (Op.MATCH, {"query": "B"}, {"query": "B"}),
+        (Op.INSERT, None, {"query": "C"}),
+    ]
+    divs = classify(steps)
+    assert len(divs) == 1
+    assert divs[0].kind == CONTROL_FLOW
+    assert divs[0].step_index == 2
+    assert divs[0].b is not None and divs[0].b.input == {"query": "C"}
+
+
+def test_lcs_tiebreak_prepend():
+    a = [_search("A"), _search("B")]
+    b = [_search("X"), _search("A"), _search("B")]
+    steps = align(a, b)
+    assert [s.op for s in steps] == [Op.INSERT, Op.MATCH, Op.MATCH]
+    assert steps[0].b is not None and steps[0].b.input == {"query": "X"}
+
+
+def test_lcs_tiebreak_middle_insert():
+    a = [_search("A"), _search("B")]
+    b = [_search("A"), _search("X"), _search("B")]
+    steps = align(a, b)
+    assert [s.op for s in steps] == [Op.MATCH, Op.INSERT, Op.MATCH]
+    assert steps[1].b is not None and steps[1].b.input == {"query": "X"}
+
+
+def test_lcs_tiebreak_trailing_delete():
+    a = [_search("A"), _search("B"), _search("C")]
+    b = [_search("A"), _search("B")]
+    steps = align(a, b)
+    assert [s.op for s in steps] == [Op.MATCH, Op.MATCH, Op.DELETE]
+    assert steps[2].a is not None and steps[2].a.input == {"query": "C"}
+
+
+def test_lcs_tiebreak_leading_delete():
+    a = [_search("X"), _search("A"), _search("B")]
+    b = [_search("A"), _search("B")]
+    steps = align(a, b)
+    assert [s.op for s in steps] == [Op.DELETE, Op.MATCH, Op.MATCH]
+    assert steps[0].a is not None and steps[0].a.input == {"query": "X"}
+
+
+def test_lcs_tiebreak_middle_delete():
+    a = [_search("A"), _search("X"), _search("B")]
+    b = [_search("A"), _search("B")]
+    steps = align(a, b)
+    assert [s.op for s in steps] == [Op.MATCH, Op.DELETE, Op.MATCH]
+    assert steps[1].a is not None and steps[1].a.input == {"query": "X"}
+
+
+def test_lcs_tiebreak_modified_arg_still_matches_token():
+    a = [_search("A"), _search("B")]
+    b = [_search("A"), _search("B'")]
+    steps = align(a, b)
+    assert [s.op for s in steps] == [Op.MATCH, Op.MATCH]
+    divs = classify(steps)
+    assert len(divs) == 1
+    assert divs[0].kind == INPUT_DIVERGENCE
+    assert divs[0].step_index == 1
+
+
+def test_lcs_tiebreak_repeated_identical_trailing_append():
+    a = [_search("A"), _search("A")]
+    b = [_search("A"), _search("A"), _search("A")]
+    steps = align(a, b)
+    assert [s.op for s in steps] == [Op.MATCH, Op.MATCH, Op.INSERT]
+    assert classify(steps)[0].step_index == 2
+
+
+def test_lcs_tiebreak_same_input_different_output_trailing_append():
+    a = [_search("A", "out1"), _search("A", "out2")]
+    b = [_search("A", "out1"), _search("A", "out2"), _search("A", "out3")]
+    steps = align(a, b)
+    assert [s.op for s in steps] == [Op.MATCH, Op.MATCH, Op.INSERT]
+    assert steps[0].a.output == "out1" and steps[0].b.output == "out1"
+    assert steps[1].a.output == "out2" and steps[1].b.output == "out2"
+    assert steps[2].b is not None and steps[2].b.output == "out3"
+
+
 # ---------- classification ----------
 
 

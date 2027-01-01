@@ -24,8 +24,21 @@ This is why two traces of **unequal length** (an agent that took an extra step,
 or skipped one) still align correctly along their shared backbone, instead of
 misaligning every subsequent row the way a naive line-diff would.
 
-LCS is `O(m·n)`. The tie-break is deterministic (prefer INSERT on ties), so the
-same pair of runs always produces the same alignment.
+LCS is `O(m·n)`. When several alignments share the maximum LCS length on
+`(kind, name)`, we pick one deterministically by lexicographic score:
+
+1. **Primary** — maximize the number of aligned token matches (the LCS length).
+2. **Secondary** — among those, maximize aligned pairs whose `input` is identical
+   (same rules as `jsondiff.diff_values`).
+3. **Tertiary** — among those, maximize aligned pairs whose `output` and error
+   state agree (same rules as Stage 2 classification).
+
+When backtracking, if an INSERT or DELETE ties with taking a MATCH on identical
+repeated tokens, we prefer the edit so the shared prefix lines up and the extra
+span is reported at the correct index (append at the end, not shifted to the
+start). Between INSERT and DELETE at equal score we still prefer INSERT.
+
+The same pair of runs always produces the same alignment.
 
 > **Why LCS and not Needleman–Wunsch?** With binary token equality and no
 > substitution score, NW collapses to LCS, so the simpler algorithm wins. The
